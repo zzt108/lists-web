@@ -1,0 +1,195 @@
+// Queue and sync: every user change is an operation in a per-list queue; a sync reads the
+// fresh file, replays the queue on it and saves with the fresh sha. No DOM, no localStorage:
+// storage, client, clock, id source and lock are injected.
+
+import { applyOp, replay, normalizeName, serialize } from "./ops.js";
+import { ConflictError, AuthError, RateLimitError, NetworkError } from "./github.js";
+
+export const MAX_TRIES = 3;
+
+/**
+ * @typedef {import("./ops.js").ListFile} ListFile
+ * @typedef {import("./ops.js").Op} Op
+ * @typedef {{ file: ListFile, sha: string, etag: string|null }} Cache
+ * @typedef {{ ok: true, refused: string[], changed: boolean }
+ *   | { ok: false, reason: "auth"|"rate"|"offline"|"conflict" }} SyncResult
+ */
+
+/**
+ * @param {Object} deps
+ * @param {{ getFile: Function, putFile: Function }} deps.client
+ * @param {{ getItem(k: string): string|null, setItem(k: string, v: string): void, removeItem(k: string): void }} deps.storage
+ * @param {() => string} deps.now UTC ISO string without milliseconds
+ * @param {() => string} deps.newId
+ * @param {<T>(name: string, fn: () => Promise<T>) => Promise<T>} [deps.lock]
+ */
+export function createStore({ client, storage, now, newId, lock = (_name, fn) => fn() }) {
+  const ctx = { now };
+  const pathOf = (/** @type {string} */ list) => `.data/${list}.json`;
+  const queueKey = (/** @type {string} */ list) => `lists.queue.${list}`;
+  const cacheKey = (/** @type {string} */ list) => `lists.cache.${list}`;
+
+  /** @returns {Op[]} */
+  function readQueue(/** @type {string} */ list) {
+    try {
+      const q = JSON.parse(storage.getItem(queueKey(list)) ?? "[]");
+      return Array.isArray(q) ? q : [];
+    } catch {
+      return [];
+    }
+  }
+  const writeQueue = (/** @type {string} */ list, /** @type {Op[]} */ q) =>
+    storage.setItem(queueKey(list), JSON.stringify(q));
+
+  /** @returns {Cache|null} */
+  function readCache(/** @type {string} */ list) {
+    try {
+      const c = JSON.parse(storage.getItem(cacheKey(list)) ?? "null");
+      return c && c.file && Array.isArray(c.file.items) ? c : null;
+    } catch {
+      return null;
+    }
+  }
+  const writeCache = (/** @type {string} */ list, /** @type {Cache} */ c) =>
+    storage.setItem(cacheKey(list), JSON.stringify(c));
+
+  /**
+   * Build an op from UI input and append it to the persisted queue.
+   * @param {string} list
+   * @param {{type: string, id?: string, name?: string}} input
+   * @returns {Op}
+   */
+  function enqueue(list, input) {
+    const op = /** @type {Op} */ (input.type === "add" ? { ...input, id: newId() } : { ...input });
+    writeQueue(list, [...readQueue(list), op]);
+    return op;
+  }
+
+  /**
+   * Cached file with the pending queue replayed on top.
+   * @param {string} list
+   * @returns {{ file: ListFile, queue: Op[], refused: string[] }}
+   */
+  function getView(list) {
+    const base = readCache(list)?.file ?? { list, items: [] };
+    const queue = readQueue(list);
+    const r = replay(base, queue, ctx);
+    return { file: r.file, queue, refused: r.refused };
+  }
+
+  /**
+   * Replay step by step, collecting a commit message part for every op that changed something.
+   * @param {ListFile} fresh
+   * @param {Op[]} ops
+   * @param {string} list
+   */
+  function replayWithMessages(fresh, ops, list) {
+    let cur = fresh;
+    /** @type {string[]} */
+    const refused = [];
+    /** @type {string[]} */
+    const parts = [];
+    for (const op of ops) {
+      const before = cur;
+      const r = applyOp(cur, op, ctx);
+      cur = r.file;
+      if (r.refused) refused.push(r.refused);
+      if (cur === before) continue;
+      const item = before.items.find((i) => "id" in op && i.id === op.id);
+      switch (op.type) {
+        case "add": parts.push(`Add ${normalizeName(op.name)} to ${list}`); break;
+        case "toggle": parts.push(`${item?.done ? "Untick" : "Tick"} ${item?.name}`); break;
+        case "rename": parts.push(`Rename ${item?.name} to ${normalizeName(op.name)}`); break;
+        case "delete": parts.push(`Remove ${item?.name} from ${list}`); break;
+        case "clear": {
+          const n = before.items.filter((i) => i.done).length;
+          parts.push(`Clear ${n} done ${n === 1 ? "item" : "items"} from ${list}`);
+          break;
+        }
+      }
+    }
+    return { file: cur, refused, message: combine(parts, list) };
+  }
+
+  /**
+   * @param {string[]} parts
+   * @param {string} list
+   */
+  function combine(parts, list) {
+    if (parts.length === 0) return `Update ${list}`;
+    if (parts.length <= 3) return parts.join("; ");
+    return `${parts.slice(0, 3).join("; ")}; +${parts.length - 3} more`;
+  }
+
+  /**
+   * One read-replay-put cycle, up to MAX_TRIES on conflicts. Throws typed client errors.
+   * @param {string} list
+   * @returns {Promise<SyncResult>}
+   */
+  async function syncOnce(list) {
+    const path = pathOf(list);
+    for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+      const ops = readQueue(list);
+      const cached = readCache(list);
+      // After a conflict the cache is stale: read without the ETag.
+      const r = await client.getFile(path, attempt === 1 ? cached?.etag ?? undefined : undefined);
+
+      /** @type {Cache} */
+      let fresh;
+      if (r.status === 304 && cached) {
+        fresh = cached;
+      } else if (r.status === 404) {
+        const empty = { list, items: [] };
+        try {
+          const created = await client.putFile(path, empty, undefined, `Create ${list}`);
+          fresh = { file: empty, sha: created.sha, etag: null };
+        } catch (e) {
+          if (e instanceof ConflictError) continue; // someone created it first: read it
+          throw e;
+        }
+      } else if (r.status === 200) {
+        fresh = { file: r.file, sha: r.sha, etag: r.etag ?? null };
+      } else {
+        throw new NetworkError(r.status);
+      }
+
+      const { file: next, refused, message } = replayWithMessages(fresh.file, ops, list);
+      const changed = serialize(next) !== serialize(fresh.file);
+      let saved = fresh;
+      if (changed) {
+        try {
+          const put = await client.putFile(path, next, fresh.sha, message);
+          saved = { file: next, sha: put.sha, etag: null };
+        } catch (e) {
+          if (e instanceof ConflictError) continue;
+          throw e;
+        }
+      }
+      writeCache(list, saved);
+      // Only the replayed ops go; ops enqueued meanwhile stay.
+      writeQueue(list, readQueue(list).slice(ops.length));
+      return { ok: true, refused, changed };
+    }
+    return { ok: false, reason: "conflict" };
+  }
+
+  /**
+   * Sync one list inside the lock. Queue and cache survive every failure.
+   * @param {string} list
+   * @returns {Promise<SyncResult>}
+   */
+  function sync(list) {
+    return lock(list, async () => {
+      try {
+        return await syncOnce(list);
+      } catch (e) {
+        if (e instanceof AuthError) return { ok: false, reason: "auth" };
+        if (e instanceof RateLimitError) return { ok: false, reason: "rate" };
+        if (e instanceof NetworkError) return { ok: false, reason: "offline" };
+        throw e;
+      }
+    });
+  }
+
+  return { enqueue, getView, sync };
+}

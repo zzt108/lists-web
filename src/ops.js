@@ -1,0 +1,204 @@
+// Pure list logic: no I/O, no clock, no randomness.
+// `id` and time arrive through ctx: { now: () => "2026-12-21T06:50:00Z", newId: () => "k3f9a2" }.
+
+/**
+ * @typedef {Object} Item
+ * @property {string} id
+ * @property {string} name
+ * @property {boolean} done
+ * @property {string} addedBy
+ * @property {string} addedAt
+ * @property {string|null} doneAt
+ * @property {string} [startDate]
+ * @property {string|null} [deadline]
+ *
+ * @typedef {Object} ListFile
+ * @property {string} list "shopping" or "todo"
+ * @property {Item[]} items
+ *
+ * @typedef {{type:"add", id:string, name:string}
+ *   | {type:"toggle", id:string}
+ *   | {type:"rename", id:string, name:string}
+ *   | {type:"delete", id:string}
+ *   | {type:"clear"}} Op
+ *
+ * @typedef {Object} Ctx
+ * @property {() => string} now UTC ISO string without milliseconds
+ *
+ * @typedef {Object} Result
+ * @property {ListFile} file
+ * @property {string|null} refused
+ */
+
+export const MAX_ITEMS = 99;
+export const MAX_NAME = 500;
+export const REFUSED_DUPLICATE = "Already on the list";
+export const REFUSED_FULL = "List full";
+
+/**
+ * Trim and cut to 500 characters; empty becomes null (rejected).
+ * @param {unknown} name
+ * @returns {string|null}
+ */
+export function normalizeName(name) {
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim().slice(0, MAX_NAME).trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+/** @param {string} name */
+const key = (name) => name.trim().normalize("NFC").toLowerCase();
+
+/**
+ * @param {Item[]} items
+ * @param {string} name
+ * @returns {Item|undefined} the item with the same name, if any
+ */
+export function findDuplicate(items, name) {
+  const k = key(name);
+  return items.find((i) => key(i.name) === k);
+}
+
+/**
+ * @param {Item[]} items
+ * @param {string} name
+ */
+export function isDuplicate(items, name) {
+  return findDuplicate(items, name) !== undefined;
+}
+
+/**
+ * @param {ListFile} file
+ * @param {Op} op
+ * @param {Ctx} ctx
+ * @returns {Result}
+ */
+export function applyOp(file, op, ctx) {
+  const same = { file, refused: null };
+  switch (op.type) {
+    case "add": {
+      const name = normalizeName(op.name);
+      if (name === null) return same;
+      const dup = findDuplicate(file.items, name);
+      if (dup) {
+        if (!dup.done) return { file, refused: REFUSED_DUPLICATE };
+        return {
+          file: mapItem(file, dup.id, (i) => ({ ...i, done: false, doneAt: null })),
+          refused: null,
+        };
+      }
+      if (file.items.length >= MAX_ITEMS) return { file, refused: REFUSED_FULL };
+      const at = ctx.now();
+      /** @type {Item} */
+      const item = { id: op.id, name, done: false, addedBy: "pc", addedAt: at, doneAt: null };
+      if (file.list === "todo") {
+        item.startDate = at.slice(0, 10);
+        item.deadline = null;
+      }
+      return { file: { ...file, items: [item, ...file.items] }, refused: null };
+    }
+    case "toggle": {
+      const cur = file.items.find((i) => i.id === op.id);
+      if (!cur) return same;
+      const done = !cur.done;
+      return {
+        file: mapItem(file, op.id, (i) => ({ ...i, done, doneAt: done ? ctx.now() : null })),
+        refused: null,
+      };
+    }
+    case "rename": {
+      const name = normalizeName(op.name);
+      if (name === null || !file.items.some((i) => i.id === op.id)) return same;
+      return { file: mapItem(file, op.id, (i) => ({ ...i, name })), refused: null };
+    }
+    case "delete": {
+      if (!file.items.some((i) => i.id === op.id)) return same;
+      return { file: { ...file, items: file.items.filter((i) => i.id !== op.id) }, refused: null };
+    }
+    case "clear": {
+      if (!file.items.some((i) => i.done)) return same;
+      return { file: { ...file, items: file.items.filter((i) => !i.done) }, refused: null };
+    }
+    default:
+      return same;
+  }
+}
+
+/**
+ * @param {ListFile} file
+ * @param {string} id
+ * @param {(i: Item) => Item} fn
+ * @returns {ListFile}
+ */
+function mapItem(file, id, fn) {
+  return { ...file, items: file.items.map((i) => (i.id === id ? fn(i) : i)) };
+}
+
+/**
+ * Apply ops in order on a fresh file.
+ * @param {ListFile} file
+ * @param {Op[]} ops
+ * @param {Ctx} ctx
+ * @returns {{file: ListFile, refused: string[]}}
+ */
+export function replay(file, ops, ctx) {
+  let cur = file;
+  /** @type {string[]} */
+  const refused = [];
+  for (const op of ops) {
+    const r = applyOp(cur, op, ctx);
+    cur = r.file;
+    if (r.refused) refused.push(r.refused);
+  }
+  return { file: cur, refused };
+}
+
+/** @param {ListFile} file */
+export function leftCount(file) {
+  return file.items.filter((i) => !i.done).length;
+}
+
+/**
+ * @param {string} list
+ * @param {ListFile} file
+ */
+export function heroText(list, file) {
+  return `${leftCount(file)} ${list === "todo" ? "to do" : "to buy"}`;
+}
+
+/**
+ * Total line under the list; null means the list is empty (empty state).
+ * @param {string} list
+ * @param {ListFile} file
+ * @returns {string|null}
+ */
+export function totalLine(list, file) {
+  const n = file.items.length;
+  if (n === 0) return null;
+  if (n >= MAX_ITEMS) return REFUSED_FULL;
+  const word = list === "todo" ? "done" : "bought";
+  const done = n - leftCount(file);
+  return done === n ? `All ${n} ${word}` : `${done} of ${n} ${word}`;
+}
+
+/** @param {ListFile} file */
+export function serialize(file) {
+  return JSON.stringify(file, null, 2) + "\n";
+}
+
+/**
+ * @param {string} text
+ * @returns {ListFile}
+ */
+export function parse(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw new Error("List file is not valid JSON");
+  }
+  if (data === null || typeof data !== "object" || !Array.isArray(data.items)) {
+    throw new Error('List file has no "items" array');
+  }
+  return data;
+}
