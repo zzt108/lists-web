@@ -137,6 +137,8 @@ test("statusText maps every sync problem to its text", () => {
   assert.equal(statusText({ reason: "offline", queueLength: 3 }), "Offline, 3 changes waiting");
   assert.equal(statusText({ reason: "offline", queueLength: 1 }), "Offline, 1 change waiting");
   assert.equal(offlineText(0), "Offline");
+  assert.equal(statusText({ reason: "format" }), "File format not recognised");
+  assert.equal(statusText({ reason: "server" }), "GitHub is not answering, retrying later");
   assert.equal(statusText({ reason: "conflict" }), "Could not save, will retry");
   assert.equal(statusText({}), "");
   assert.equal(statusText({ refused: "Already on the list", reason: "auth" }), "Already on the list · Sign in to GitHub");

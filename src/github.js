@@ -38,6 +38,14 @@ export class RateLimitError extends Error {
   }
 }
 
+/** The file was read but is not a list file (not JSON, or no "items" array). */
+export class FormatError extends Error {
+  constructor() {
+    super("File format not recognised");
+    this.name = "FormatError";
+  }
+}
+
 /** Fetch threw, or GitHub answered with an unexpected status. */
 export class NetworkError extends Error {
   /** @param {number} [status] */
@@ -130,9 +138,16 @@ export function createClient({ token, fetch: fetchFn = globalThis.fetch }) {
       } catch {
         throw new NetworkError(200);
       }
+      /** @type {import("./ops.js").ListFile} */
+      let file;
+      try {
+        file = parse(fromBase64(String(body.content ?? "")));
+      } catch {
+        throw new FormatError();
+      }
       return {
         status: 200,
-        file: parse(fromBase64(String(body.content ?? ""))),
+        file,
         sha: body.sha,
         etag: res.headers.get("etag"),
       };

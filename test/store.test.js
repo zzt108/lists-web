@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createStore } from "../src/store.js";
-import { ConflictError, AuthError, RateLimitError, NetworkError } from "../src/github.js";
+import { ConflictError, AuthError, RateLimitError, NetworkError, FormatError } from "../src/github.js";
 
 const PATH = ".data/shopping.json";
 const item = (id, name, done = false) => ({
@@ -154,7 +154,7 @@ test("three conflicts: no data written, queue and cache kept", async () => {
 });
 
 for (const [Err, reason, label] of [
-  [AuthError, "auth", "AuthError"], [RateLimitError, "rate", "RateLimitError"], [NetworkError, "offline", "NetworkError"],
+  [AuthError, "auth", "AuthError"], [RateLimitError, "rate", "RateLimitError"], [NetworkError, "server", "NetworkError with status"],
 ]) {
   test(`${label} on write keeps queue and cache`, async () => {
     const { store, client, storage } = setup();
@@ -178,6 +178,15 @@ for (const [Err, reason, label] of [
     assert.equal(client.puts.length, 0);
   });
 }
+
+test("fetch that threw (no status) is offline; a bad file is format", async () => {
+  const { store, client } = setup();
+  store.enqueue("shopping", { type: "toggle", id: "m1" });
+  client.failGet = new NetworkError();
+  assert.deepEqual(await store.sync("shopping"), { ok: false, reason: "offline" });
+  client.failGet = new FormatError();
+  assert.deepEqual(await store.sync("shopping"), { ok: false, reason: "format" });
+});
 
 test("304 uses the cache: ETag sent, queue still replayed on the cached file", async () => {
   const { store, client } = setup();

@@ -3,7 +3,7 @@
 // storage, client, clock, id source and lock are injected.
 
 import { applyOp, replay, normalizeName, serialize } from "./ops.js";
-import { ConflictError, AuthError, RateLimitError, NetworkError } from "./github.js";
+import { ConflictError, AuthError, RateLimitError, NetworkError, FormatError } from "./github.js";
 
 export const MAX_TRIES = 3;
 
@@ -12,7 +12,7 @@ export const MAX_TRIES = 3;
  * @typedef {import("./ops.js").Op} Op
  * @typedef {{ file: ListFile, sha: string, etag: string|null }} Cache
  * @typedef {{ ok: true, refused: string[], changed: boolean }
- *   | { ok: false, reason: "auth"|"rate"|"offline"|"conflict" }} SyncResult
+ *   | { ok: false, reason: "auth"|"rate"|"offline"|"server"|"format"|"conflict" }} SyncResult
  */
 
 /**
@@ -185,7 +185,8 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
       } catch (e) {
         if (e instanceof AuthError) return { ok: false, reason: "auth" };
         if (e instanceof RateLimitError) return { ok: false, reason: "rate" };
-        if (e instanceof NetworkError) return { ok: false, reason: "offline" };
+        if (e instanceof FormatError) return { ok: false, reason: "format" };
+        if (e instanceof NetworkError) return { ok: false, reason: e.status ? "server" : "offline" };
         throw e;
       }
     });

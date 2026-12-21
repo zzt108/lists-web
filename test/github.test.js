@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createClient, ConflictError, AuthError, RateLimitError, NetworkError,
+  createClient, ConflictError, AuthError, RateLimitError, NetworkError, FormatError,
 } from "../src/github.js";
 
 const TOKEN = "github_pat_SECRET123";
@@ -140,3 +140,13 @@ test("fetch throwing -> NetworkError, token not in message even if the cause has
     await assert.rejects(run, (e) => e instanceof NetworkError && !e.message.includes(TOKEN));
   }
 });
+
+for (const [label, text] of [["no items array", "{}"], ["not JSON", "hello"]]) {
+  test(`getFile on a file with ${label} throws FormatError`, async () => {
+    const f = fake(res(200, { content: b64(text), sha: "s1" }));
+    await assert.rejects(
+      createClient({ token: TOKEN, fetch: f }).getFile(".data/shopping.json"),
+      (e) => e instanceof FormatError && !e.message.includes(TOKEN),
+    );
+  });
+}

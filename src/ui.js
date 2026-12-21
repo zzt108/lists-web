@@ -11,6 +11,8 @@ export const TEXT = {
   emptyHint: "Type a name above and press Add to add the first item",
   auth: "Sign in to GitHub",
   rate: "GitHub is busy, retrying later",
+  format: "File format not recognised",
+  server: "GitHub is not answering, retrying later",
   conflict: "Could not save, will retry",
   error: "Could not save, will retry",
   addItem: "Add item",
@@ -44,6 +46,8 @@ export function statusText({ reason = null, refused = null, queueLength = 0 }) {
   if (reason === "auth") problem = TEXT.auth;
   else if (reason === "rate") problem = TEXT.rate;
   else if (reason === "offline") problem = offlineText(queueLength);
+  else if (reason === "format") problem = TEXT.format;
+  else if (reason === "server") problem = TEXT.server;
   else if (reason === "conflict") problem = TEXT.conflict;
   else if (reason) problem = TEXT.error;
   return [refused, problem].filter(Boolean).join(" · ");
