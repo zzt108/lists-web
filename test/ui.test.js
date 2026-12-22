@@ -580,6 +580,21 @@ test("a right mouse press does not hold back new rows", async () => {
   assert.ok(p.row("b"));
 });
 
+test("a mouse click on Save, No deadline or Cancel gives the focus back to the calendar button", async () => {
+  for (const text of ["Save", "No deadline", "Cancel"]) {
+    const p = await panel(todoItem("a", "call", "2026-12-30"));
+    const e = p.open("a");
+    p.type(e.input, "2026-12-31");
+    const button = e.button(text);
+    button.fire("mousedown");
+    p.d.fire("mouseup");
+    button.click();
+    assert.ok(action(p.row("a"), "deadline"), text);
+    assert.equal(p.d.activeElement, action(p.row("a"), "deadline"), text);
+    await p.settle();
+  }
+});
+
 // ---- mouse and keyboard on a bound panel ----------------------------------------------------
 test("a click ticks the row after the double-click delay", async (t) => {
   const p = await panel(todoItem("a", "call", null));

@@ -521,7 +521,10 @@ export function bindPanel(doc, list, root, controller) {
       b.className = "edit-btn";
       b.setAttribute("type", "button");
       b.textContent = text;
-      b.addEventListener("click", onClick);
+      b.addEventListener("click", () => {
+        release(); // the press is over: closing the editor must draw the row before it gets the focus
+        onClick();
+      });
       return b;
     };
     const cancel = () => {
