@@ -555,6 +555,14 @@ test("clicks on two rows within the delay tick both", async (t) => {
   assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
 });
 
+test("a click on Clear removes the done items and keeps the others", async () => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
+  p.els.clear.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
+  assert.deepEqual(p.messages, ["Clear 1 done item from todo"]);
+});
+
 test("a double-click renames and does not tick", async (t) => {
   const p = await panel(todoItem("a", "call", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -583,7 +591,7 @@ test("an editor opened within the double-click delay runs the waiting ticks firs
   assert.equal(p.row("a").children[0].className, "deadline-edit");
   await p.settle();
   assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
-  assert.equal(p.messages.length > 0, true);
+  assert.deepEqual(p.messages, ["Tick call", "Tick pay"]);
   assert.equal(p.queue().length, 0);
   assert.equal(p.controller.snapshot("todo").editingId, "a");
   p.open("b"); // the ticks have run already: a second editor must not run them again

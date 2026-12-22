@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { startApp, versionText, TOKEN_KEY, REFRESH_MS } from "../src/app.js";
+import { startApp, versionText, TOKEN_KEY } from "../src/app.js";
 import { AuthError } from "../src/github.js";
 import { makeDoc } from "./fake-dom.js";
 
@@ -15,8 +15,8 @@ const milk = { id: "a", name: "milk", done: false, addedBy: "pc", addedAt: "2026
 /** Lets every waiting promise of a sync finish. */
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 
-/** @param {{ token?: string|null, refuse?: string[], without?: string[], env?: object }} [options] */
-async function start({ token = "good", refuse = [], without = [], env = {} } = {}) {
+/** @param {{ token?: string|null, refuse?: string[], without?: string[], stored?: object, env?: object }} [options] */
+async function start({ token = "good", refuse = [], without = [], stored = {}, env = {} } = {}) {
   const doc = makeDoc();
   const ids = Object.fromEntries(IDS.filter((id) => !without.includes(id)).map((id) => [id, doc.createElement("div")]));
   ids["token-section"].hidden = true;
@@ -24,20 +24,28 @@ async function start({ token = "good", refuse = [], without = [], env = {} } = {
     const parts = Object.fromEntries(ROLES.map((role) => [role, doc.createElement("div")]));
     return [list, { parts, querySelector: (s) => parts[s.match(/"(.*)"/)[1]] }];
   }));
+  const tabs = ["shopping", "todo"].map((name) => {
+    const tab = doc.createElement("button");
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("data-tab", name);
+    return tab;
+  });
   Object.assign(doc, {
+    body: doc.createElement("body"),
     visibilityState: "visible",
     getElementById: (id) => ids[id] ?? null,
     querySelector: (s) => panels[s.match(/"(.*)"/)[1]],
-    querySelectorAll: () => [],
+    querySelectorAll: () => tabs,
   });
 
   const win = { listeners: {}, timers: [] };
   win.addEventListener = (type, fn) => { win.listeners[type] = fn; };
   win.setInterval = (fn, ms) => { win.timers.push({ fn, ms }); };
 
-  const map = new Map(token ? [[TOKEN_KEY, token]] : []);
+  const map = new Map([...(token ? [[TOKEN_KEY, token]] : []), ...Object.entries(stored)]);
   const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: (k) => map.delete(k) };
   const reads = [];
+  const saves = [];
   const makeClient = ({ token: used }) => ({
     async getFile(path) {
       reads.push(`${used} ${path}`);
@@ -45,7 +53,7 @@ async function start({ token = "good", refuse = [], without = [], env = {} } = {
       const list = path.includes("shopping") ? "shopping" : "todo";
       return { status: 200, file: { list, items: list === "shopping" ? [milk] : [] }, sha: "s0", etag: null };
     },
-    async putFile() { throw new Error("nothing to save in these tests"); },
+    async putFile(path, _file, _sha, message) { saves.push(`${used} ${path}: ${message}`); return { sha: "s1" }; },
   });
   startApp({ document: doc, window: win, storage, makeClient: (t) => makeClient({ token: t }), now: () => "2026-12-21T10:00:00Z", newId: () => "x", ...env });
   await settle();
@@ -53,9 +61,42 @@ async function start({ token = "good", refuse = [], without = [], env = {} } = {
   const status = () => panels.shopping.parts.status.textContent;
   /** Reads since the last call. */
   const newReads = async () => { await settle(); return reads.splice(0); };
-  return { doc, win, ids, storage, shown, status, newReads };
+  return { doc, win, ids, panels, tabs, storage, saves, shown, status, newReads };
 }
 const READ_BOTH = ["good .data/shopping.json", "good .data/todo.json"];
+
+// ---- wiring of the page ----------------------------------------------------------------------
+test("an item added on the page is saved to GitHub", async () => {
+  const p = await start();
+  assert.deepEqual(p.saves, []);
+  p.panels.shopping.parts.input.value = "bread";
+  p.panels.shopping.parts.add.click();
+  await settle();
+  assert.deepEqual(p.saves, ["good .data/shopping.json: Add bread to shopping"]);
+  assert.equal(p.status(), "");
+});
+
+test("every list is synced inside the lock that keeps two browser tabs apart", async () => {
+  const locks = [];
+  const p = await start({ env: { lock: (name, fn) => { locks.push(name); return fn(); } } });
+  assert.deepEqual(locks, ["shopping", "todo"]);
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+});
+
+test("a click on a tab shows its list", async () => {
+  const p = await start();
+  p.tabs[1].click();
+  assert.equal(p.doc.body.getAttribute("data-tab"), "todo");
+});
+
+test("the stored items show before GitHub answers", async () => {
+  const cache = { file: { list: "shopping", items: [milk] }, sha: "s0", etag: null };
+  const p = await start({
+    stored: { "lists.cache.shopping": JSON.stringify(cache) },
+    env: { makeClient: () => ({ getFile: () => new Promise(() => {}) }) },
+  });
+  assert.equal(p.shown(), 1);
+});
 
 // ---- token -----------------------------------------------------------------------------------
 test("with a token both lists are read at the start and the token box stays hidden", async () => {
@@ -115,6 +156,17 @@ test("Forget token removes it, asks for a new one and keeps the items on the pag
   assert.equal(p.shown(), 1);
 });
 
+test("Forget token with the token box already open empties it and gives it the focus", async () => {
+  const p = await start({ token: "bad", refuse: ["bad"] });
+  p.ids["token-input"].value = "half a tok";
+  p.doc.activeElement = p.ids["forget-token"]; // the browser moves the focus to the clicked button
+  p.ids["forget-token"].click();
+  assert.equal(p.ids["token-section"].hidden, false);
+  assert.equal(p.ids["token-input"].value, "");
+  assert.equal(p.doc.activeElement, p.ids["token-input"]);
+  assert.equal(p.ids["token-message"].textContent, "");
+});
+
 test("a token GitHub refuses opens the token box with the reason", async () => {
   const p = await start({ token: "bad", refuse: ["bad"] });
   assert.equal(p.ids["token-section"].hidden, false);
@@ -125,7 +177,7 @@ test("a token GitHub refuses opens the token box with the reason", async () => {
 test("the timer reads the lists every 30 s, but only while the page is visible", async () => {
   const p = await start();
   await p.newReads();
-  assert.deepEqual(p.win.timers.map((t) => t.ms), [REFRESH_MS]);
+  assert.deepEqual(p.win.timers.map((t) => t.ms), [30_000]);
   p.win.timers[0].fn();
   assert.deepEqual(await p.newReads(), READ_BOTH);
   p.doc.visibilityState = "hidden";
@@ -196,6 +248,15 @@ test("the real page has the footer element and loads src/version.js", () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   assert.match(read("index.html"), /<p id="version"/);
   assert.match(read("src/main.js"), /^\s*loadVersion: \(\) => import\("\.\/version\.js"\)/m);
+});
+
+test("the developer page has the same body as the real page", () => {
+  const body = (path) => {
+    const html = readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+    assert.ok(html.includes("<body>"), path);
+    return html.slice(html.indexOf("<body>"));
+  };
+  assert.equal(body("test/manual/fake.html"), body("index.html"));
 });
 
 test("the footer shows the version; a failed or missing load shows dev and the lists still work", async () => {
