@@ -39,7 +39,7 @@ class FakeEl {
   }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
   fire(type, init = {}) {
-    const e = { type, target: this, detail: 1, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, ...init };
+    const e = { type, target: this, detail: 1, button: 0, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, ...init };
     const path = [];
     for (let n = this; n; n = n.parent) path.push(n);
     for (const n of type === "blur" ? [this] : path) for (const fn of n.listeners[type] ?? []) fn(e);
@@ -61,7 +61,9 @@ class FakeEl {
   getAttribute(k) { return this.attrs[k] ?? null; }
 }
 function makeDoc() {
-  const d = { activeElement: null };
+  const d = { activeElement: null, listeners: {} };
+  d.addEventListener = (type, fn) => { (d.listeners[type] ??= []).push(fn); };
+  d.fire = (type) => { for (const fn of d.listeners[type] ?? []) fn({ type }); };
   d.createElement = (t) => Object.assign(new FakeEl(t), { ownerDoc: d });
   d.createElementNS = (_ns, t) => d.createElement(t);
   return d;
@@ -171,6 +173,8 @@ test("buildRow of a hostile name does not create extra elements", () => {
 // ---- status texts ---------------------------------------------------------------------------
 test("statusText maps every sync problem to its text", () => {
   assert.equal(statusText({ reason: "auth" }), "Sign in to GitHub");
+  assert.equal(statusText({ reason: "auth", queueLength: 1 }), "Sign in to GitHub, 1 change waiting");
+  assert.equal(statusText({ reason: "auth", queueLength: 2 }), "Sign in to GitHub, 2 changes waiting");
   assert.equal(statusText({ reason: "rate" }), "GitHub is busy, retrying later");
   assert.equal(statusText({ reason: "offline", queueLength: 3 }), "Offline, 3 changes waiting");
   assert.equal(statusText({ reason: "offline", queueLength: 1 }), "Offline, 1 change waiting");
@@ -281,7 +285,7 @@ test("auth problem: status text, queue and cached list stay, onAuth fires", asyn
   const controller = createController({ store, onChange: () => {}, onAuth: () => authed++ });
   await controller.add("shopping", "milk");
   const snap = controller.snapshot("shopping");
-  assert.equal(snap.status, "Sign in to GitHub");
+  assert.equal(snap.status, "Sign in to GitHub, 1 change waiting");
   assert.equal(snap.view.file.items[0].name, "milk");
   assert.equal(snap.view.queue.length, 1);
   assert.equal(authed, 1);
@@ -456,16 +460,37 @@ test("Enter saves, the row shows the date and the focus returns to the calendar 
   await p.settle();
   assert.deepEqual(p.messages, ["Set deadline of call to 2026-12-30"]);
   assert.equal(byClass(p.row("a"), "due")[0].textContent, "Due 2026-12-30");
-  assert.equal(p.d.activeElement, action(p.row("a"), "deadline"), "kept across the redraw after the sync");
+  const button = p.d.activeElement;
+  p.remote.file.items.push(todoItem("b", "pay", null));
+  await p.settle();
+  assert.notEqual(action(p.row("a"), "deadline"), button, "the rows are new");
+  assert.equal(p.d.activeElement, action(p.row("a"), "deadline"), "kept across a redraw");
 });
 
-test("saving the unchanged date only closes the editor and queues nothing", async () => {
+test("an unchanged date cannot be saved: Save is disabled and Enter does nothing", async () => {
   const p = await panel(todoItem("a", "call", "2026-12-30"));
-  p.open("a").button("Save").click();
+  const e = p.open("a");
+  assert.equal(e.button("Save").disabled, true);
+  e.input.fire("keydown", { key: "Enter" });
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  p.type(e.input, "2026-12-31");
+  assert.equal(e.button("Save").disabled, false);
+  p.type(e.input, "2026-12-30");
+  assert.equal(e.button("Save").disabled, true);
   assert.equal(p.queue().length, 0);
-  assert.equal(p.controller.snapshot("todo").editingId, null);
-  await p.settle();
-  assert.deepEqual(p.messages, []);
+});
+
+test("a held Enter neither saves in the editor it opened nor opens it again after a save", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const e = p.open("a");
+  p.type(e.input, "2026-12-30");
+  e.input.fire("keydown", { key: "Enter", repeat: true });
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  e.input.fire("keydown", { key: "Enter" });
+  const calendar = action(p.row("a"), "deadline");
+  assert.equal(p.d.activeElement, calendar);
+  assert.equal(calendar.fire("keydown", { key: "Enter", repeat: true }).defaultPrevented, true);
+  assert.equal(calendar.fire("keydown", { key: "Enter" }).defaultPrevented, false);
 });
 
 test("No deadline removes a date and also an unreadable value", async () => {
@@ -493,12 +518,56 @@ test("Cancel and Escape close without a change and give the focus back", async (
   assert.equal(p.queue().length, 0);
 });
 
-test("a mouse press on the calendar button does not blur an open rename, so one click opens the date", async () => {
-  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
-  action(p.row("a"), "edit").click();
-  assert.equal(action(p.row("b"), "deadline").fire("mousedown").defaultPrevented, true);
-  assert.ok(p.open("b").input);
-  assert.equal(p.controller.snapshot("todo").editingId, "b");
-  assert.ok(action(p.row("a"), "edit"));
-  assert.equal(p.row("a").children[0].fire("mousedown").defaultPrevented, false);
+// ---- a redraw never swallows a click --------------------------------------------------------
+const settled = () => new Promise((r) => setTimeout(r, 5));
+
+test("a refresh without a change keeps the rows", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const before = p.row("a");
+  await p.settle();
+  assert.equal(p.row("a"), before);
+});
+
+test("new rows wait for the end of a mouse press, so the click still counts", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const del = action(p.row("a"), "delete");
+  del.fire("mousedown");
+  p.remote.file.items.push(todoItem("b", "pay", null));
+  await p.settle();
+  assert.equal(p.row("b"), undefined, "held back");
+  assert.equal(p.els.total.textContent, "0 of 2 done", "the rest of the panel is up to date");
+  p.d.fire("mouseup");
+  assert.ok(all(p.els.items).includes(del), "still there when the browser looks for the click");
+  del.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
+  assert.ok(p.row("b"));
+});
+
+test("a press that ends without a click still draws the held rows", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  p.row("a").fire("mousedown");
+  p.remote.file.items.push(todoItem("b", "pay", null));
+  await p.settle();
+  p.d.fire("mouseup");
+  await settled();
+  assert.ok(p.row("b"));
+});
+
+test("with a rename open, the first click on another row works", async () => {
+  for (const name of ["deadline", "edit", "delete"]) {
+    const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+    action(p.row("a"), "edit").click();
+    const button = action(p.row("b"), name);
+    button.fire("mousedown");
+    p.d.activeElement = button; // the browser moves the focus: blur closes the rename
+    p.row("a").children[0].fire("blur");
+    p.d.fire("mouseup");
+    assert.ok(all(p.els.items).includes(button), name);
+    button.click();
+    assert.ok(action(p.row("a"), "edit"), "the renamed row is back");
+    if (name === "delete") assert.equal(p.row("b"), undefined);
+    else assert.equal(p.controller.snapshot("todo").editingId, "b");
+    await p.settle();
+  }
 });
