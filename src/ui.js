@@ -464,8 +464,8 @@ export function bindPanel(doc, list, root, controller) {
   }
 
   /**
-   * Run the waiting toggles and close an open editor, then mark this row as edited. Closing redraws the rows, so the row is
-   * looked up by its id afterwards.
+   * Run the waiting toggles and close an open editor, then mark this row as edited. Closing redraws
+   * the rows, so the row is looked up by its id afterwards.
    * @param {string} id
    */
   function openEditor(id) {

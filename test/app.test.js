@@ -192,6 +192,12 @@ test("src/version.js is a valid module once GitHub Pages has filled it in", asyn
   assert.equal(versionText({ ...module, pr: 2 }), VERSION);
 });
 
+test("the real page has the footer element and loads src/version.js", () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  assert.match(read("index.html"), /<p id="version"/);
+  assert.match(read("src/main.js"), /^\s*loadVersion: \(\) => import\("\.\/version\.js"\)/m);
+});
+
 test("the footer shows the version; a failed or missing load shows dev and the lists still work", async () => {
   const good = await start({ env: { loadVersion: async () => info } });
   assert.equal(good.ids.version.textContent, VERSION);

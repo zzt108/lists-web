@@ -586,6 +586,9 @@ test("an editor opened within the double-click delay runs the waiting ticks firs
   assert.equal(p.messages.length > 0, true);
   assert.equal(p.queue().length, 0);
   assert.equal(p.controller.snapshot("todo").editingId, "a");
+  p.open("b"); // the ticks have run already: a second editor must not run them again
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
 });
 
 test("an unexpected sync exception shows the general error until the next good sync", async () => {
