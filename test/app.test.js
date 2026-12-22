@@ -1,0 +1,210 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { startApp, versionText, TOKEN_KEY, REFRESH_MS } from "../src/app.js";
+import { AuthError } from "../src/github.js";
+import { makeDoc } from "./fake-dom.js";
+
+process.env.TZ = "Europe/Budapest"; // the version line shows local time
+
+// ---- fake page: the elements startApp looks up, a window and a GitHub client -----------------
+const IDS = ["token-section", "token-input", "token-message", "token-save", "forget-token", "version"];
+const ROLES = ["hero", "input", "add", "status", "items", "empty", "empty-title", "empty-hint", "foot", "total", "clear"];
+const milk = { id: "a", name: "milk", done: false, addedBy: "pc", addedAt: "2026-12-21T10:00:00Z", doneAt: null };
+
+/** Lets every waiting promise of a sync finish. */
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+
+/** @param {{ token?: string|null, refuse?: string[], without?: string[], env?: object }} [options] */
+async function start({ token = "good", refuse = [], without = [], env = {} } = {}) {
+  const doc = makeDoc();
+  const ids = Object.fromEntries(IDS.filter((id) => !without.includes(id)).map((id) => [id, doc.createElement("div")]));
+  ids["token-section"].hidden = true;
+  const panels = Object.fromEntries(["shopping", "todo"].map((list) => {
+    const parts = Object.fromEntries(ROLES.map((role) => [role, doc.createElement("div")]));
+    return [list, { parts, querySelector: (s) => parts[s.match(/"(.*)"/)[1]] }];
+  }));
+  Object.assign(doc, {
+    visibilityState: "visible",
+    getElementById: (id) => ids[id] ?? null,
+    querySelector: (s) => panels[s.match(/"(.*)"/)[1]],
+    querySelectorAll: () => [],
+  });
+
+  const win = { listeners: {}, timers: [] };
+  win.addEventListener = (type, fn) => { win.listeners[type] = fn; };
+  win.setInterval = (fn, ms) => { win.timers.push({ fn, ms }); };
+
+  const map = new Map(token ? [[TOKEN_KEY, token]] : []);
+  const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: (k) => map.delete(k) };
+  const reads = [];
+  const makeClient = ({ token: used }) => ({
+    async getFile(path) {
+      reads.push(`${used} ${path}`);
+      if (refuse.includes(used)) throw new AuthError(401);
+      const list = path.includes("shopping") ? "shopping" : "todo";
+      return { status: 200, file: { list, items: list === "shopping" ? [milk] : [] }, sha: "s0", etag: null };
+    },
+    async putFile() { throw new Error("nothing to save in these tests"); },
+  });
+  startApp({ document: doc, window: win, storage, makeClient: (t) => makeClient({ token: t }), now: () => "2026-12-21T10:00:00Z", newId: () => "x", ...env });
+  await settle();
+  const shown = () => panels.shopping.parts.items.children.length;
+  const status = () => panels.shopping.parts.status.textContent;
+  /** Reads since the last call. */
+  const newReads = async () => { await settle(); return reads.splice(0); };
+  return { doc, win, ids, storage, shown, status, newReads };
+}
+const READ_BOTH = ["good .data/shopping.json", "good .data/todo.json"];
+
+// ---- token -----------------------------------------------------------------------------------
+test("with a token both lists are read at the start and the token box stays hidden", async () => {
+  const p = await start();
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+  assert.equal(p.ids["token-section"].hidden, true);
+  assert.equal(p.shown(), 1);
+});
+
+test("without a token the token box shows with the focus and nothing is sent", async () => {
+  const p = await start({ token: null });
+  assert.equal(p.ids["token-section"].hidden, false);
+  assert.equal(p.doc.activeElement, p.ids["token-input"]);
+  assert.equal(p.ids["token-message"].textContent, "");
+  assert.deepEqual(await p.newReads(), []);
+  assert.equal(p.status(), "Sign in to GitHub");
+});
+
+test("Save with an empty box asks for the token and stores nothing", async () => {
+  const p = await start({ token: null });
+  p.ids["token-input"].value = "   ";
+  p.ids["token-save"].click();
+  assert.equal(p.ids["token-message"].textContent, "Paste your token first.");
+  assert.equal(p.ids["token-section"].hidden, false);
+  assert.equal(p.storage.getItem(TOKEN_KEY), null);
+  assert.deepEqual(await p.newReads(), []);
+});
+
+for (const [how, save] of [
+  ["Save", (p) => p.ids["token-save"].click()],
+  ["Enter", (p) => p.ids["token-input"].fire("keydown", { key: "Enter" })],
+]) {
+  test(`${how} stores the trimmed token, empties and hides the box and reads the lists`, async () => {
+    const p = await start({ token: null });
+    p.ids["token-input"].value = " good ";
+    p.ids["token-input"].fire("keydown", { key: "a" });
+    assert.equal(p.storage.getItem(TOKEN_KEY), null);
+    save(p);
+    assert.equal(p.storage.getItem(TOKEN_KEY), "good");
+    assert.equal(p.ids["token-input"].value, "");
+    assert.equal(p.ids["token-section"].hidden, true);
+    assert.deepEqual(await p.newReads(), READ_BOTH);
+    assert.equal(p.status(), "");
+  });
+}
+
+test("Forget token removes it, asks for a new one and keeps the items on the page", async () => {
+  const p = await start();
+  await p.newReads();
+  p.ids["forget-token"].click();
+  assert.deepEqual(await p.newReads(), []);
+  assert.equal(p.storage.getItem(TOKEN_KEY), null);
+  assert.equal(p.ids["token-section"].hidden, false);
+  assert.equal(p.doc.activeElement, p.ids["token-input"]);
+  assert.equal(p.ids["token-message"].textContent, "");
+  assert.equal(p.status(), "Sign in to GitHub");
+  assert.equal(p.shown(), 1);
+});
+
+test("a token GitHub refuses opens the token box with the reason", async () => {
+  const p = await start({ token: "bad", refuse: ["bad"] });
+  assert.equal(p.ids["token-section"].hidden, false);
+  assert.equal(p.ids["token-message"].textContent, "GitHub did not accept the token.");
+});
+
+// ---- refresh ---------------------------------------------------------------------------------
+test("the timer reads the lists every 30 s, but only while the page is visible", async () => {
+  const p = await start();
+  await p.newReads();
+  assert.deepEqual(p.win.timers.map((t) => t.ms), [REFRESH_MS]);
+  p.win.timers[0].fn();
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+  p.doc.visibilityState = "hidden";
+  p.win.timers[0].fn();
+  assert.deepEqual(await p.newReads(), []);
+});
+
+test("focus and becoming visible together read the lists once; hiding reads nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const p = await start();
+  await p.newReads();
+  t.mock.timers.setTime(1_005_000);
+  p.doc.fire("visibilitychange");
+  p.win.listeners.focus();
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+  t.mock.timers.setTime(1_010_000);
+  p.win.listeners.focus();
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+  t.mock.timers.setTime(1_015_000);
+  p.doc.visibilityState = "hidden";
+  p.doc.fire("visibilitychange");
+  assert.deepEqual(await p.newReads(), []);
+});
+
+test("coming back online reads the lists at once, even right after another read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const p = await start();
+  await p.newReads();
+  p.win.listeners.focus();
+  assert.deepEqual(await p.newReads(), []);
+  p.win.listeners.online();
+  assert.deepEqual(await p.newReads(), READ_BOTH);
+});
+
+// ---- version ---------------------------------------------------------------------------------
+const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const info = { pr: 2, commit: COMMIT, builtAt: "2026-12-22T13:05:00+00:00" };
+const VERSION = "Version pr2-a1b2c3d built 2026-12-22 14:05";
+
+test("the version line has the PR number, the short commit and the local publish time", () => {
+  assert.equal(versionText(info), VERSION);
+  assert.equal(versionText({ ...info, builtAt: "2026-07-01T22:30:00+00:00" }), "Version pr2-a1b2c3d built 2026-07-02 00:30");
+});
+
+test("without a filled in commit or time the version is dev", () => {
+  for (const bad of [
+    null,
+    { ...info, commit: "" },
+    { ...info, commit: "{{ site.github.build_revision }}" },
+    { ...info, builtAt: "" },
+    { ...info, builtAt: "{{ site.time | date_to_xmlschema }}" },
+  ]) assert.equal(versionText(bad), "Version dev", JSON.stringify(bad));
+});
+
+test("src/version.js is a valid module once GitHub Pages has filled it in", async () => {
+  const source = readFileSync(new URL("../src/version.js", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  assert.ok(source.startsWith("---\n---\n"), "Jekyll fills in only files that start with two --- lines");
+  const filled = source.slice("---\n---\n".length)
+    .replace("{{ site.github.build_revision }}", COMMIT)
+    .replace("{{ site.time | date_to_xmlschema }}", info.builtAt);
+  assert.doesNotMatch(filled, /\{\{|\{%/);
+  const module = await import(`data:text/javascript,${encodeURIComponent(filled)}`);
+  assert.equal(Number.isInteger(module.pr), true);
+  assert.equal(versionText({ ...module, pr: 2 }), VERSION);
+});
+
+test("the footer shows the version; a failed or missing load shows dev and the lists still work", async () => {
+  const good = await start({ env: { loadVersion: async () => info } });
+  assert.equal(good.ids.version.textContent, VERSION);
+  const failed = await start({ env: { loadVersion: async () => { throw new SyntaxError("---"); } } });
+  assert.equal(failed.ids.version.textContent, "Version dev");
+  assert.equal(failed.shown(), 1);
+  const missing = await start();
+  assert.equal(missing.ids.version.textContent, "Version dev");
+});
+
+test("a page without a version element, or a load that never answers, does not stop the lists", async () => {
+  const p = await start({ without: ["version"], env: { loadVersion: async () => info } });
+  assert.equal(p.shown(), 1);
+  const slow = await start({ env: { loadVersion: () => new Promise(() => {}) } });
+  assert.equal(slow.shown(), 1);
+});

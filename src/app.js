@@ -12,6 +12,21 @@ export const LISTS = ["shopping", "todo"];
 export const REFRESH_MS = 30_000;
 const MIN_GAP_MS = 1_000; // focus and visibilitychange often fire together
 
+/** @typedef {{ pr: number, commit: string, builtAt: string }} VersionInfo */
+
+/**
+ * The version line, with the publish time in the browser's time zone.
+ * @param {VersionInfo|null} info
+ * @returns {string} "Version dev" when the page was not published by GitHub Pages
+ */
+export function versionText(info) {
+  const built = new Date(info?.builtAt ?? "");
+  if (!info || !/^[0-9a-f]{7,}$/.test(info.commit) || Number.isNaN(built.getTime())) return "Version dev";
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const date = [built.getFullYear(), two(built.getMonth() + 1), two(built.getDate())].join("-");
+  return `Version pr${info.pr}-${info.commit.slice(0, 7)} built ${date} ${two(built.getHours())}:${two(built.getMinutes())}`;
+}
+
 /**
  * @param {Object} env
  * @param {Document} env.document
@@ -21,8 +36,9 @@ const MIN_GAP_MS = 1_000; // focus and visibilitychange often fire together
  * @param {() => string} env.now
  * @param {() => string} env.newId
  * @param {<T>(name: string, fn: () => Promise<T>) => Promise<T>} [env.lock]
+ * @param {() => Promise<VersionInfo>} [env.loadVersion] fails when the page was not published by GitHub Pages
  */
-export function startApp({ document: doc, window: win, storage, makeClient, now, newId, lock }) {
+export function startApp({ document: doc, window: win, storage, makeClient, now, newId, lock, loadVersion }) {
   /** @type {ReturnType<typeof makeClient>|null} */
   let client = null;
   const loadClient = () => {
@@ -119,6 +135,14 @@ export function startApp({ document: doc, window: win, storage, makeClient, now,
     if (doc.visibilityState === "visible") refresh(true);
   }, REFRESH_MS);
   refresh(true);
+
+  /** @param {VersionInfo|null} info */
+  const showVersion = (info) => {
+    const el = doc.getElementById("version");
+    if (el) el.textContent = versionText(info);
+  };
+  showVersion(null);
+  loadVersion?.().then(showVersion, () => {}); // a failed load keeps "Version dev"
 
   return { controller, store };
 }

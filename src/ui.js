@@ -455,12 +455,21 @@ export function bindPanel(doc, list, root, controller) {
   });
   els.clear.addEventListener("click", () => controller.clear(list));
 
+  /** Run the delayed toggles now: a late one would close an editor opened in the meantime. */
+  function runWaitingToggles() {
+    const ids = [...pending.keys()];
+    for (const timer of pending.values()) clearTimeout(timer);
+    pending.clear();
+    for (const id of ids) controller.toggle(list, id);
+  }
+
   /**
-   * Close an open editor, then mark this row as edited. Closing redraws the rows, so the row is
+   * Run the waiting toggles and close an open editor, then mark this row as edited. Closing redraws the rows, so the row is
    * looked up by its id afterwards.
    * @param {string} id
    */
   function openEditor(id) {
+    runWaitingToggles();
     if (controller.snapshot(list).editingId) controller.cancelEdit(list);
     const items = controller.snapshot(list).view.file.items;
     const index = items.findIndex((i) => i.id === id);
