@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { render, buildRow, bindPanel, statusText, offlineText, createController, TEXT } from "../src/ui.js";
+import { render, buildRow, bindPanel, statusText, offlineText, createController, TEXT, CLICK_DELAY_MS } from "../src/ui.js";
 import { createStore } from "../src/store.js";
 import { AuthError, NetworkError } from "../src/github.js";
 
@@ -570,4 +570,114 @@ test("with a rename open, the first click on another row works", async () => {
     else assert.equal(p.controller.snapshot("todo").editingId, "b");
     await p.settle();
   }
+});
+
+test("a right mouse press does not hold back new rows", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  p.row("a").fire("mousedown", { button: 2 });
+  p.remote.file.items.push(todoItem("b", "pay", null));
+  await p.settle();
+  assert.ok(p.row("b"));
+});
+
+// ---- mouse and keyboard on a bound panel ----------------------------------------------------
+test("a click ticks the row after the double-click delay", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  t.mock.timers.tick(CLICK_DELAY_MS - 1);
+  assert.equal(p.queue().length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(p.row("a").className, "row done");
+  await p.settle();
+  assert.equal(p.remote.file.items[0].done, true);
+});
+
+test("clicks on two rows within the delay tick both", async (t) => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  action(p.row("b"), "toggle").click();
+  t.mock.timers.tick(CLICK_DELAY_MS);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
+});
+
+test("a double-click renames and does not tick", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const main = action(p.row("a"), "toggle");
+  main.fire("click", { detail: 1 });
+  main.fire("click", { detail: 2 });
+  main.fire("dblclick", { detail: 2 });
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  const input = p.row("a").children[0];
+  assert.equal(input.className, "edit-input");
+  assert.equal(input.value, "call");
+  assert.equal(p.d.activeElement, input);
+  assert.equal(p.queue().length, 0);
+});
+
+test("Add and Enter add the text and empty the box", async () => {
+  const p = await panel();
+  p.els.input.value = "call";
+  p.els.add.click();
+  assert.equal(p.els.input.value, "");
+  p.els.input.value = "pay";
+  assert.equal(p.els.input.fire("keydown", { key: "Enter" }).defaultPrevented, true);
+  assert.equal(p.els.input.value, "");
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.name), ["pay", "call"]);
+});
+
+test("the add box keeps its text on another key and on the Enter of an input method", async () => {
+  const p = await panel();
+  p.els.input.value = "call";
+  p.els.input.fire("keydown", { key: "a" });
+  p.els.input.fire("keydown", { key: "Enter", isComposing: true });
+  assert.equal(p.els.input.value, "call");
+  assert.equal(p.queue().length, 0);
+});
+
+test("Enter saves a rename, but not the Enter of an input method", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  action(p.row("a"), "edit").click();
+  const input = p.row("a").children[0];
+  input.value = "call mum";
+  input.fire("keydown", { key: "Enter", isComposing: true });
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  assert.equal(input.fire("keydown", { key: "Enter" }).defaultPrevented, true);
+  assert.equal(p.controller.snapshot("todo").editingId, null);
+  await p.settle();
+  assert.equal(p.remote.file.items[0].name, "call mum");
+});
+
+test("Escape and leaving the field close a rename without a change", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  for (const close of [(i) => i.fire("keydown", { key: "Escape" }), (i) => i.fire("blur")]) {
+    action(p.row("a"), "edit").click();
+    const input = p.row("a").children[0];
+    input.value = "call mum";
+    close(input);
+    assert.equal(p.controller.snapshot("todo").editingId, null);
+    assert.equal(byClass(p.row("a"), "name")[0].textContent, "call");
+  }
+  assert.equal(p.queue().length, 0);
+});
+
+test("Cancel puts the focus in the add box when the to-do is gone meanwhile", async () => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  const e = p.open("a");
+  p.remote.file.items.shift();
+  await p.settle();
+  e.button("Cancel").click();
+  assert.equal(p.row("a"), undefined);
+  assert.equal(p.d.activeElement, p.els.input);
+});
+
+test("the controller queues nothing for an unchanged deadline", async () => {
+  const p = await panel(todoItem("a", "call", "2026-12-30"), todoItem("b", "pay", undefined));
+  assert.equal(p.controller.setDeadline("todo", "a", "2026-12-30"), null);
+  assert.equal(p.controller.setDeadline("todo", "b", null), null);
+  assert.equal(p.queue().length, 0);
 });
