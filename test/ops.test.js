@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeName, isDuplicate, applyOp, replay,
-  leftCount, heroText, totalLine, serialize, parse,
+  leftCount, heroText, totalLine, serialize, parse, isDate, dueText,
 } from "../src/ops.js";
 
 const ctx = { now: () => "2026-12-21T08:00:00Z" };
@@ -184,4 +184,51 @@ test("parse throws a clear error when items is missing or not an array", () => {
   assert.throws(() => parse('{"items":"x"}'), /items/);
   assert.throws(() => parse("not json"), /valid JSON/);
   assert.throws(() => parse("null"), /items/);
+});
+
+// ---- deadlines
+const due = (deadline) => todo(item("t", "tax return", false, deadline === undefined ? {} : { deadline }));
+const setTo = (file, deadline, id = "t") => applyOp(file, { type: "deadline", id, deadline }, ctx).file;
+
+test("deadline: set and removed, only that field changes", () => {
+  const before = due(null);
+  const set = setTo(before, "2026-12-30");
+  assert.deepEqual(set.items[0], { ...before.items[0], deadline: "2026-12-30" });
+  assert.equal(before.items[0].deadline, null, "input not mutated");
+  assert.deepEqual(setTo(set, null).items[0], before.items[0]);
+});
+
+test("deadline: same value, missing as none, gone item: nothing changes", () => {
+  for (const [file, value] of [[due("2026-12-30"), "2026-12-30"], [due(null), null], [due(undefined), null]]) {
+    assert.equal(setTo(file, value), file);
+  }
+  const f = due(null);
+  assert.equal(setTo(f, "2026-12-30", "gone"), f);
+});
+
+test("deadline: a Shopping item is never changed", () => {
+  const f = shop(item("t", "milk"));
+  assert.equal(setTo(f, "2026-12-30"), f);
+});
+
+test("deadline: an unreadable stored value can be removed", () => {
+  assert.equal(setTo(due("next friday"), null).items[0].deadline, null);
+});
+
+test("deadline: a value that is neither null nor a real date changes nothing", () => {
+  const f = due("2026-12-30");
+  for (const bad of ["2026-02-30", "next friday", "", undefined, 20261230]) assert.equal(setTo(f, bad), f);
+});
+
+test("isDate: shape and round trip", () => {
+  for (const ok of ["2026-12-30", "2028-02-29"]) assert.equal(isDate(ok), true, ok);
+  for (const bad of ["2026-02-30", "2027-02-29", "2026-13-01", "2026-00-10", "2026-1-2", "2026-12-30T00:00:00Z",
+    "20260-12-30", " 2026-12-30", "2026-12-30\n", "next friday", "", null, undefined, 1]) {
+    assert.equal(isDate(bad), false, String(bad));
+  }
+});
+
+test("dueText: a real date shows, anything else does not", () => {
+  assert.equal(dueText("2026-12-30"), "Due 2026-12-30");
+  for (const stored of [null, undefined, "next friday", "2026-02-30"]) assert.equal(dueText(stored), null);
 });

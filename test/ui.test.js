@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { render, buildRow, statusText, offlineText, createController, TEXT } from "../src/ui.js";
+import { render, buildRow, bindPanel, statusText, offlineText, createController, TEXT } from "../src/ui.js";
 import { createStore } from "../src/store.js";
 import { AuthError, NetworkError } from "../src/github.js";
 
-// ---- tiny fake DOM: just enough for render/buildRow -----------------------------------------
+// ---- tiny fake DOM: just enough for render/buildRow and bindPanel ----------------------------
 class FakeEl {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -15,6 +15,9 @@ class FakeEl {
     this.hidden = false;
     this.disabled = false;
     this._text = "";
+    this.value = "";
+    this.parent = null;
+    this.listeners = {};
   }
   get textContent() {
     return this._text + this.children.map((c) => c.textContent).join("");
@@ -23,17 +26,52 @@ class FakeEl {
     this._text = String(v);
     this.children = [];
   }
-  appendChild(c) { this.children.push(c); return c; }
-  replaceChildren(...cs) { this._text = ""; this.children = cs; }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
+  replaceChildren(...cs) {
+    // like a browser: removing the focused element moves the focus away and fires blur
+    const active = this.ownerDoc?.activeElement;
+    const lost = active && this.children.some((c) => all(c).includes(active));
+    for (const c of this.children) c.parent = null;
+    this._text = "";
+    this.children = [];
+    cs.forEach((c) => this.appendChild(c));
+    if (lost) { this.ownerDoc.activeElement = null; active.fire("blur"); }
+  }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  fire(type, init = {}) {
+    const e = { type, target: this, detail: 1, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, ...init };
+    const path = [];
+    for (let n = this; n; n = n.parent) path.push(n);
+    for (const n of type === "blur" ? [this] : path) for (const fn of n.listeners[type] ?? []) fn(e);
+    return e;
+  }
+  click() { if (!this.disabled) this.fire("click"); }
+  closest(selector) {
+    const attr = selector.match(/^\[([\w-]+)(?:="(.*)")?\]$/);
+    for (let n = this; n; n = n.parent) {
+      const hit = attr ? n.getAttribute(attr[1]) !== null && (attr[2] === undefined || n.getAttribute(attr[1]) === attr[2])
+        : n.tagName === selector.toUpperCase();
+      if (hit) return n;
+    }
+    return null;
+  }
+  focus() { if (this.ownerDoc) this.ownerDoc.activeElement = this; }
+  select() {}
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
 }
-const doc = { createElement: (t) => new FakeEl(t) };
+function makeDoc() {
+  const d = { activeElement: null };
+  d.createElement = (t) => Object.assign(new FakeEl(t), { ownerDoc: d });
+  d.createElementNS = (_ns, t) => d.createElement(t);
+  return d;
+}
+const doc = makeDoc();
 const all = (el, out = []) => { out.push(el); el.children.forEach((c) => all(c, out)); return out; };
 
-function panelEls() {
+function panelEls(d = doc) {
   const e = {};
-  for (const k of ["hero", "input", "add", "status", "items", "empty", "emptyTitle", "emptyHint", "foot", "total", "clear"]) e[k] = new FakeEl("div");
+  for (const k of ["hero", "input", "add", "status", "items", "empty", "emptyTitle", "emptyHint", "foot", "total", "clear"]) e[k] = d.createElement("div");
   return e;
 }
 const item = (id, name, done = false) => ({ id, name, done, addedBy: "pc", addedAt: "2026-12-21T10:00:00Z", doneAt: null });
@@ -264,4 +302,203 @@ test("two quick actions never run two syncs at once", async () => {
   await Promise.all([a, b]);
   assert.deepEqual(remote.file.items.map((i) => i.name).sort(), ["eggs", "milk"]);
   assert.equal(store.getView("shopping").queue.length, 0);
+});
+
+// ---- deadlines on rows ----------------------------------------------------------------------
+const todoItem = (id, name, deadline) => ({ ...item(id, name), ...(deadline === undefined ? {} : { deadline }) });
+const action = (row, name) => row.children.find((c) => c.getAttribute("data-action") === name);
+const byClass = (el, cls) => all(el).filter((n) => n.className === cls);
+
+test("a to-do row shows the due text, has it in its label and gets a calendar button beside Rename", () => {
+  const li = buildRow(doc, "todo", todoItem("a", "call", "2026-12-30"), 2);
+  assert.equal(byClass(li, "due")[0].textContent, "Due 2026-12-30");
+  assert.equal(li.children[0].getAttribute("aria-label"), "Not done, item 3: call, due 2026-12-30");
+  assert.deepEqual(li.children.slice(1).map((c) => c.getAttribute("data-action")), ["deadline", "edit", "delete"]);
+  assert.equal(action(li, "deadline").getAttribute("aria-label"), "Change deadline, item 3");
+  assert.equal(all(action(li, "deadline")).filter((n) => n.tagName === "PATH").length, 1);
+});
+
+test("a to-do without a deadline has no due text and offers to set one", () => {
+  for (const value of [null, undefined]) {
+    const li = buildRow(doc, "todo", todoItem("a", "call", value), 2);
+    assert.equal(byClass(li, "due").length, 0);
+    assert.equal(li.children[0].getAttribute("aria-label"), "Not done, item 3: call");
+    assert.equal(action(li, "deadline").getAttribute("aria-label"), "Set deadline, item 3");
+  }
+});
+
+test("a Shopping row has no due text and no calendar button, even with a deadline field", () => {
+  const li = buildRow(doc, "shopping", todoItem("a", "milk", "2026-12-30"), 0);
+  assert.equal(byClass(li, "due").length, 0);
+  assert.equal(action(li, "deadline"), undefined);
+  assert.equal(li.children[0].getAttribute("aria-label"), "Not bought, item 1: milk");
+});
+
+test("an unreadable deadline is never drawn", () => {
+  for (const value of ["next friday", "2026-02-30", "<img src=x>"]) {
+    const li = buildRow(doc, "todo", todoItem("a", "call", value), 0);
+    assert.equal(byClass(li, "due").length, 0);
+    assert.doesNotMatch(all(li).map((n) => n.textContent + JSON.stringify(n.attrs)).join(), /friday|02-30|<img/);
+  }
+});
+
+// ---- deadline editor (bound panel, real controller and store) -------------------------------
+async function panel(...items) {
+  const d = makeDoc();
+  const els = panelEls(d);
+  const byRole = { "empty-title": els.emptyTitle, "empty-hint": els.emptyHint };
+  const root = { querySelector: (s) => { const role = s.match(/"(.*)"/)[1]; return byRole[role] ?? els[role]; } };
+  const remote = { file: { list: "todo", items }, sha: "s0" };
+  const messages = [];
+  const client = {
+    async getFile() { return { status: 200, file: structuredClone(remote.file), sha: remote.sha, etag: "e" }; },
+    async putFile(_p, file, _sha, message) { remote.file = structuredClone(file); messages.push(message); return { sha: "s1" }; },
+  };
+  let n = 0;
+  const store = createStore({ client, storage: memStorage(), now: () => "2026-12-21T10:00:00Z", newId: () => `id${++n}` });
+  let redraw = () => {};
+  const controller = createController({ store, onChange: () => redraw(), lists: ["todo"] });
+  redraw = bindPanel(d, "todo", root, controller);
+  await controller.sync("todo");
+  const row = (id) => els.items.children.find((c) => c.getAttribute("data-id") === id);
+  const open = (id) => { action(row(id), "deadline").click(); return editor(id); };
+  const editor = (id) => {
+    const nodes = all(row(id));
+    return {
+      input: nodes.find((e) => e.className === "date-input"),
+      button: (text) => nodes.find((e) => e.className === "edit-btn" && e.textContent === text),
+    };
+  };
+  const type = (input, value) => { input.value = value; input.fire("input"); };
+  const settle = () => controller.sync("todo");
+  const queue = () => store.getView("todo").queue;
+  return { d, els, remote, messages, controller, row, open, type, settle, queue };
+}
+
+test("the editor shows the stored date, limits the range and offers No deadline only for a value", async () => {
+  const p = await panel(todoItem("a", "call", "2026-12-30"), todoItem("b", "pay", null));
+  const a = p.open("a");
+  assert.deepEqual([a.input.type, a.input.value, a.input.min, a.input.max], ["date", "2026-12-30", "1900-01-01", "2100-12-31"]);
+  assert.equal(p.d.activeElement, a.input);
+  assert.ok(a.button("No deadline"));
+  const b = p.open("b");
+  assert.equal(b.input.value, "");
+  assert.equal(b.button("No deadline"), undefined);
+});
+
+test("opening an editor closes the open one and works on the redrawn row", async () => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  p.open("a");
+  const b = p.open("b");
+  assert.ok(action(p.row("a"), "deadline"), "first row is back");
+  assert.equal(p.controller.snapshot("todo").editingId, "b");
+  assert.equal(p.d.activeElement, b.input);
+  action(p.row("a"), "edit").click(); // rename closes the deadline editor
+  assert.equal(p.row("a").children[0].className, "edit-input");
+  assert.ok(action(p.row("b"), "deadline"));
+  p.open("b"); // and the other way round
+  assert.ok(action(p.row("a"), "edit"));
+});
+
+test("the editor and a typed date survive a background refresh", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const { input } = p.open("a");
+  p.type(input, "2027-01-02");
+  await p.settle();
+  assert.equal(all(p.row("a")).includes(input), true);
+  assert.equal(input.value, "2027-01-02");
+  assert.equal(p.d.activeElement, input);
+});
+
+test("any other change in the panel closes the editor", async () => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  p.open("a");
+  await p.controller.toggle("todo", "b");
+  assert.equal(p.controller.snapshot("todo").editingId, null);
+  assert.ok(action(p.row("a"), "deadline"));
+  p.open("a");
+  await p.controller.add("todo", "post");
+  assert.ok(action(p.row("a"), "deadline"));
+});
+
+test("an action while renaming closes the rename editor and renames nothing", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  action(p.row("a"), "edit").click();
+  p.row("a").children[0].value = "half typed";
+  await p.controller.add("todo", "post");
+  assert.equal(p.row("a").children[0].className, "row-main");
+  assert.equal(p.remote.file.items.find((i) => i.id === "a").name, "call");
+});
+
+test("Save is disabled without a valid date; Enter then does nothing", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const e = p.open("a");
+  assert.equal(e.button("Save").disabled, true);
+  for (const bad of ["", "1899-12-31", "2101-01-01", "0002-12-30", "2026-02-30"]) {
+    p.type(e.input, bad);
+    assert.equal(e.button("Save").disabled, true, bad);
+    e.input.fire("keydown", { key: "Enter" });
+    assert.equal(p.controller.snapshot("todo").editingId, "a");
+  }
+  for (const good of ["1900-01-01", "2100-12-31"]) {
+    p.type(e.input, good);
+    assert.equal(e.button("Save").disabled, false, good);
+  }
+  assert.equal(p.queue().length, 0);
+});
+
+test("Enter saves, the row shows the date and the focus returns to the calendar button", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  const e = p.open("a");
+  p.type(e.input, "2026-12-30");
+  assert.equal(e.input.fire("keydown", { key: "Enter" }).defaultPrevented, true);
+  assert.equal(p.d.activeElement, action(p.row("a"), "deadline"));
+  await p.settle();
+  assert.deepEqual(p.messages, ["Set deadline of call to 2026-12-30"]);
+  assert.equal(byClass(p.row("a"), "due")[0].textContent, "Due 2026-12-30");
+  assert.equal(p.d.activeElement, action(p.row("a"), "deadline"), "kept across the redraw after the sync");
+});
+
+test("saving the unchanged date only closes the editor and queues nothing", async () => {
+  const p = await panel(todoItem("a", "call", "2026-12-30"));
+  p.open("a").button("Save").click();
+  assert.equal(p.queue().length, 0);
+  assert.equal(p.controller.snapshot("todo").editingId, null);
+  await p.settle();
+  assert.deepEqual(p.messages, []);
+});
+
+test("No deadline removes a date and also an unreadable value", async () => {
+  for (const value of ["2026-12-30", "next friday"]) {
+    const p = await panel(todoItem("a", "call", value));
+    const e = p.open("a");
+    if (value === "next friday") assert.equal(e.input.value, "");
+    e.button("No deadline").click();
+    await p.settle();
+    assert.equal(p.remote.file.items[0].deadline, null);
+    assert.deepEqual(p.messages, ["Remove deadline of call"]);
+  }
+});
+
+test("Cancel and Escape close without a change and give the focus back", async () => {
+  const p = await panel(todoItem("a", "call", null));
+  for (const close of [(e) => e.button("Cancel").click(), (e) => e.input.fire("keydown", { key: "Escape" }),
+    (e) => e.button("Save").fire("keydown", { key: "Escape" })]) {
+    const e = p.open("a");
+    p.type(e.input, "2026-12-30");
+    close(e);
+    assert.equal(p.controller.snapshot("todo").editingId, null);
+    assert.equal(p.d.activeElement, action(p.row("a"), "deadline"));
+  }
+  assert.equal(p.queue().length, 0);
+});
+
+test("a mouse press on the calendar button does not blur an open rename, so one click opens the date", async () => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  action(p.row("a"), "edit").click();
+  assert.equal(action(p.row("b"), "deadline").fire("mousedown").defaultPrevented, true);
+  assert.ok(p.open("b").input);
+  assert.equal(p.controller.snapshot("todo").editingId, "b");
+  assert.ok(action(p.row("a"), "edit"));
+  assert.equal(p.row("a").children[0].fire("mousedown").defaultPrevented, false);
 });

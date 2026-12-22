@@ -20,7 +20,8 @@
  *   | {type:"toggle", id:string}
  *   | {type:"rename", id:string, name:string}
  *   | {type:"delete", id:string}
- *   | {type:"clear"}} Op
+ *   | {type:"clear"}
+ *   | {type:"deadline", id:string, deadline:string|null}} Op
  *
  * @typedef {Object} Ctx
  * @property {() => string} now UTC ISO string without milliseconds
@@ -44,6 +45,27 @@ export function normalizeName(name) {
   if (typeof name !== "string") return null;
   const trimmed = name.trim().slice(0, MAX_NAME).trim();
   return trimmed === "" ? null : trimmed;
+}
+
+/**
+ * True for a real `YYYY-MM-DD` date. Shape first, then a round trip through UTC, because
+ * JavaScript rolls 2026-02-30 over to March.
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+export function isDate(text) {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
+}
+
+/**
+ * "Due 2026-12-30"; null for no value or anything that is not a real date.
+ * @param {unknown} deadline
+ * @returns {string|null}
+ */
+export function dueText(deadline) {
+  return isDate(deadline) ? `Due ${deadline}` : null;
 }
 
 /** @param {string} name */
@@ -118,6 +140,14 @@ export function applyOp(file, op, ctx) {
     case "clear": {
       if (!file.items.some((i) => i.done)) return same;
       return { file: { ...file, items: file.items.filter((i) => !i.done) }, refused: null };
+    }
+    case "deadline": {
+      const cur = file.items.find((i) => i.id === op.id);
+      if (file.list !== "todo" || !cur) return same;
+      if (op.deadline !== null && !isDate(op.deadline)) return same;
+      // A missing field counts as null; an unreadable value differs from null, so it can be removed.
+      if ((cur.deadline ?? null) === op.deadline) return same;
+      return { file: mapItem(file, op.id, (i) => ({ ...i, deadline: op.deadline })), refused: null };
     }
     default:
       return same;
