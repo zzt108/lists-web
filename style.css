@@ -225,7 +225,11 @@ button:disabled { cursor: not-allowed; }
   background: conic-gradient(from -29.74deg at 50% 100%, var(--paper) 59.48deg, transparent 0) 0 0 / 8px 7px repeat-x;
 }
 
-.foot-bar { padding: 8px 16px 16px; }
+.foot-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  padding: 8px 16px 16px;
+}
+.version { color: var(--s-soft); }
 
 /* Wide: both lists side by side, receipts square at the top */
 @media (min-width: 900px) {

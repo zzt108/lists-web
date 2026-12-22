@@ -1,75 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { render, buildRow, bindPanel, statusText, offlineText, createController, TEXT, CLICK_DELAY_MS } from "../src/ui.js";
+import { render, buildRow, bindPanel, bindTabs, statusText, offlineText, createController, TEXT, CLICK_DELAY_MS } from "../src/ui.js";
 import { createStore } from "../src/store.js";
 import { AuthError, NetworkError } from "../src/github.js";
+import { makeDoc, all } from "./fake-dom.js";
 
-// ---- tiny fake DOM: just enough for render/buildRow and bindPanel ----------------------------
-class FakeEl {
-  constructor(tag) {
-    this.tagName = tag.toUpperCase();
-    this.children = [];
-    this.attrs = {};
-    this.className = "";
-    this.hidden = false;
-    this.disabled = false;
-    this._text = "";
-    this.value = "";
-    this.parent = null;
-    this.listeners = {};
-  }
-  get textContent() {
-    return this._text + this.children.map((c) => c.textContent).join("");
-  }
-  set textContent(v) {
-    this._text = String(v);
-    this.children = [];
-  }
-  appendChild(c) { c.parent = this; this.children.push(c); return c; }
-  replaceChildren(...cs) {
-    // like a browser: removing the focused element moves the focus away and fires blur
-    const active = this.ownerDoc?.activeElement;
-    const lost = active && this.children.some((c) => all(c).includes(active));
-    for (const c of this.children) c.parent = null;
-    this._text = "";
-    this.children = [];
-    cs.forEach((c) => this.appendChild(c));
-    if (lost) { this.ownerDoc.activeElement = null; active.fire("blur"); }
-  }
-  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
-  fire(type, init = {}) {
-    const e = { type, target: this, detail: 1, button: 0, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, ...init };
-    const path = [];
-    for (let n = this; n; n = n.parent) path.push(n);
-    for (const n of type === "blur" ? [this] : path) for (const fn of n.listeners[type] ?? []) fn(e);
-    return e;
-  }
-  click() { if (!this.disabled) this.fire("click"); }
-  closest(selector) {
-    const attr = selector.match(/^\[([\w-]+)(?:="(.*)")?\]$/);
-    for (let n = this; n; n = n.parent) {
-      const hit = attr ? n.getAttribute(attr[1]) !== null && (attr[2] === undefined || n.getAttribute(attr[1]) === attr[2])
-        : n.tagName === selector.toUpperCase();
-      if (hit) return n;
-    }
-    return null;
-  }
-  focus() { if (this.ownerDoc) this.ownerDoc.activeElement = this; }
-  select() {}
-  setAttribute(k, v) { this.attrs[k] = String(v); }
-  getAttribute(k) { return this.attrs[k] ?? null; }
-}
-function makeDoc() {
-  const d = { activeElement: null, listeners: {} };
-  d.addEventListener = (type, fn) => { (d.listeners[type] ??= []).push(fn); };
-  d.fire = (type) => { for (const fn of d.listeners[type] ?? []) fn({ type }); };
-  d.createElement = (t) => Object.assign(new FakeEl(t), { ownerDoc: d });
-  d.createElementNS = (_ns, t) => d.createElement(t);
-  return d;
-}
 const doc = makeDoc();
-const all = (el, out = []) => { out.push(el); el.children.forEach((c) => all(c, out)); return out; };
 
 function panelEls(d = doc) {
   const e = {};
@@ -618,6 +555,14 @@ test("clicks on two rows within the delay tick both", async (t) => {
   assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
 });
 
+test("a click on Clear removes the done items and keeps the others", async () => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
+  p.els.clear.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
+  assert.deepEqual(p.messages, ["Clear 1 done item from todo"]);
+});
+
 test("a double-click renames and does not tick", async (t) => {
   const p = await panel(todoItem("a", "call", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -631,6 +576,84 @@ test("a double-click renames and does not tick", async (t) => {
   assert.equal(input.value, "call");
   assert.equal(p.d.activeElement, input);
   assert.equal(p.queue().length, 0);
+});
+
+test("an editor opened within the double-click delay runs the waiting ticks first and stays open", async (t) => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  action(p.row("b"), "toggle").click();
+  const { input } = p.open("a");
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  assert.equal(p.d.activeElement, input);
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  assert.equal(p.row("a").children[0].className, "deadline-edit");
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
+  assert.deepEqual(p.messages, ["Tick call", "Tick pay"]);
+  assert.equal(p.queue().length, 0);
+  assert.equal(p.controller.snapshot("todo").editingId, "a");
+  p.open("b"); // the ticks have run already: a second editor must not run them again
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
+});
+
+test("an unexpected sync exception shows the general error until the next good sync", async () => {
+  const behaviour = { getError: new TypeError("boom") };
+  const { controller } = rig(behaviour);
+  await controller.sync("shopping");
+  assert.equal(controller.snapshot("shopping").status, TEXT.error);
+  behaviour.getError = null;
+  await controller.sync("shopping");
+  assert.equal(controller.snapshot("shopping").status, "");
+});
+
+// ---- tabs of the narrow layout ---------------------------------------------------------------
+function tabRig() {
+  const d = makeDoc();
+  d.body = d.createElement("body");
+  d.body.setAttribute("data-tab", "shopping");
+  const [shopping, todo] = ["shopping", "todo"].map((name) => {
+    const el = d.createElement("button");
+    el.setAttribute("role", "tab");
+    el.setAttribute("data-tab", name);
+    return el;
+  });
+  d.querySelectorAll = () => [d.body, shopping, todo]; // the body has data-tab too, but is no tab
+  bindTabs(d);
+  const selected = () => ({
+    body: d.body.getAttribute("data-tab"),
+    aria: [shopping, todo].map((t) => t.getAttribute("aria-selected")),
+    tabindex: [shopping, todo].map((t) => t.getAttribute("tabindex")),
+  });
+  return { d, shopping, todo, selected };
+}
+const SHOPPING_ON = { body: "shopping", aria: ["true", "false"], tabindex: ["0", "-1"] };
+const TODO_ON = { body: "todo", aria: ["false", "true"], tabindex: ["-1", "0"] };
+
+test("a click on a tab selects it", () => {
+  const r = tabRig();
+  r.todo.click();
+  assert.deepEqual(r.selected(), TODO_ON);
+  r.shopping.click();
+  assert.deepEqual(r.selected(), SHOPPING_ON);
+});
+
+test("the arrow keys select and focus the next tab and wrap around; other keys do nothing", () => {
+  const r = tabRig();
+  r.shopping.fire("keydown", { key: "ArrowRight" });
+  assert.deepEqual(r.selected(), TODO_ON);
+  assert.equal(r.d.activeElement, r.todo);
+  r.todo.fire("keydown", { key: "ArrowRight" });
+  assert.deepEqual(r.selected(), SHOPPING_ON);
+  r.shopping.fire("keydown", { key: "ArrowLeft" });
+  assert.deepEqual(r.selected(), TODO_ON);
+  r.todo.fire("keydown", { key: "ArrowLeft" });
+  assert.deepEqual(r.selected(), SHOPPING_ON);
+  assert.equal(r.d.activeElement, r.shopping);
+  r.shopping.fire("keydown", { key: "Home" });
+  assert.deepEqual(r.selected(), SHOPPING_ON);
 });
 
 test("Add and Enter add the text and empty the box", async () => {

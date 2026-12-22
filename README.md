@@ -25,6 +25,16 @@ Never commit a token. The spike script reads it from the `LISTS_PAT` environment
 
 Serve this folder with any static file server and open `index.html`. `test/manual/fake.html` is a developer-only page with an in-memory fake client (no network, no token); it is not linked from the real page.
 
+## Version
+
+The footer shows `Version pr<N>-<commit> built <local time>`. There is no build: GitHub Pages runs Jekyll on
+every publish, and Jekyll fills in the commit and the time in `src/version.js` (it changes only files that start
+with two `---` lines). Served by any other server, the page shows `Version dev`.
+
+- Raise `pr` in `src/version.js` by hand in each pull request.
+- For up to 10 minutes after a publish the browser may still use some old files from its cache, so the footer can
+  differ from the running code.
+
 ## Known limits
 
 Two tabs share one queue in `localStorage`. A `navigator.locks` lock per list stops the same operations being replayed twice; where the browser has no `navigator.locks`, a duplicate replay is harmless for `add` (refused as duplicate) but a `toggle` could flip twice.

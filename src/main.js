@@ -23,4 +23,6 @@ startApp({
   now,
   newId,
   lock,
+  // @ts-ignore: no valid script until GitHub Pages has filled it in
+  loadVersion: () => import("./version.js"),
 });
