@@ -4,7 +4,7 @@
 // Three parts: pure-ish rendering (render, buildRow, statusText), the controller (actions, sync
 // state; no DOM) and the DOM binding (event listeners; only this part needs a real browser).
 
-import { heroText, totalLine, leftCount, normalizeName, MAX_ITEMS } from "./ops.js";
+import { heroText, totalLine, leftCount, normalizeName, isDate, dueText, MAX_ITEMS } from "./ops.js";
 
 export const TEXT = {
   emptyTitle: "Start your list",
@@ -17,10 +17,27 @@ export const TEXT = {
   error: "Could not save, will retry",
   addItem: "Add item",
   full: "List full",
+  save: "Save",
+  noDeadline: "No deadline",
+  cancel: "Cancel",
 };
+
+/** The dates the deadline editor offers. */
+export const MIN_DATE = "1900-01-01";
+export const MAX_DATE = "2100-12-31";
+
+/** The same path as the app's `ic_calendar.xml`; inline, because the policy blocks image files. */
+const CALENDAR_PATH = "M3.5,4.5L16.5,4.5L16.5,17L3.5,17ZM3.5,8.5L16.5,8.5M7,2.5L7,6M13,2.5L13,6";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Delay before a single click toggles a row, so a double-click can start a rename instead. */
 export const CLICK_DELAY_MS = 250;
+
+/** The longest time a mouse press holds back a redraw, in case its release never arrives. */
+const MAX_PRESS_MS = 5000;
+
+/** @param {string} text */
+const isPickable = (text) => isDate(text) && text >= MIN_DATE && text <= MAX_DATE;
 
 /** @param {string} list */
 const placeholderFor = (list) => (list === "todo" ? "Add a to-do" : "Add an item");
@@ -32,8 +49,15 @@ const doneWord = (list) => (list === "todo" ? "done" : "bought");
  * @returns {string}
  */
 export function offlineText(n) {
-  return n > 0 ? `Offline, ${n} ${n === 1 ? "change" : "changes"} waiting` : "Offline";
+  return withWaiting("Offline", n);
 }
+
+/**
+ * The problem, and how many changes are not saved yet because of it.
+ * @param {string} problem
+ * @param {number} n
+ */
+const withWaiting = (problem, n) => (n > 0 ? `${problem}, ${n} ${n === 1 ? "change" : "changes"} waiting` : problem);
 
 /**
  * Status line text: a refused message and/or the sync problem.
@@ -43,7 +67,7 @@ export function offlineText(n) {
 export function statusText({ reason = null, refused = null, queueLength = 0 }) {
   /** @type {string|null} */
   let problem = null;
-  if (reason === "auth") problem = TEXT.auth;
+  if (reason === "auth") problem = withWaiting(TEXT.auth, queueLength);
   else if (reason === "rate") problem = TEXT.rate;
   else if (reason === "offline") problem = offlineText(queueLength);
   else if (reason === "format") problem = TEXT.format;
@@ -53,9 +77,25 @@ export function statusText({ reason = null, refused = null, queueLength = 0 }) {
   return [refused, problem].filter(Boolean).join(" · ");
 }
 
+/** @param {{ createElementNS(ns: string, tag: string): any }} doc */
+function calendarIcon(doc) {
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "cal");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", "20");
+  svg.setAttribute("height", "20");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", CALENDAR_PATH);
+  svg.appendChild(path);
+  return svg;
+}
+
 /**
  * One list row. Pure: only attributes and text, no listeners (the panel uses event delegation).
- * @param {{ createElement(tag: string): any }} doc
+ * To-do rows also get the due text and the calendar button.
+ * @param {{ createElement(tag: string): any, createElementNS(ns: string, tag: string): any }} doc
  * @param {string} list
  * @param {import("./ops.js").Item} item
  * @param {number} index 0-based
@@ -72,13 +112,31 @@ export function buildRow(doc, list, item, index) {
   main.setAttribute("data-action", "toggle");
   main.setAttribute("aria-pressed", item.done ? "true" : "false");
   const state = item.done ? (list === "todo" ? "Done" : "Bought") : list === "todo" ? "Not done" : "Not bought";
-  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name}`);
+  const due = list === "todo" ? dueText(item.deadline) : null;
+  const dueLabel = due === null ? "" : `, ${due.charAt(0).toLowerCase()}${due.slice(1)}`;
+  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name}${dueLabel}`);
   const name = doc.createElement("span");
   name.className = "name";
   name.textContent = item.name;
   const ring = doc.createElement("span");
   ring.className = "ring";
-  main.appendChild(name);
+  if (due === null) {
+    main.appendChild(name);
+  } else {
+    const label = doc.createElement("span");
+    label.className = "label";
+    const line = doc.createElement("span");
+    line.className = "due";
+    // the date is its own span so a narrow row wraps before it, not at one of its hyphens
+    line.textContent = "Due ";
+    const date = doc.createElement("span");
+    date.className = "date";
+    date.textContent = due.slice("Due ".length);
+    line.appendChild(date);
+    label.appendChild(name);
+    label.appendChild(line);
+    main.appendChild(label);
+  }
   main.appendChild(ring);
 
   const edit = doc.createElement("button");
@@ -96,6 +154,15 @@ export function buildRow(doc, list, item, index) {
   del.textContent = "\u00D7";
 
   li.appendChild(main);
+  if (list === "todo") {
+    const calendar = doc.createElement("button");
+    calendar.className = "icon-btn";
+    calendar.setAttribute("type", "button");
+    calendar.setAttribute("data-action", "deadline");
+    calendar.setAttribute("aria-label", `${item.deadline != null ? "Change" : "Set"} deadline, item ${n}`);
+    calendar.appendChild(calendarIcon(doc));
+    li.appendChild(calendar);
+  }
   li.appendChild(edit);
   li.appendChild(del);
   return li;
@@ -117,13 +184,14 @@ export function buildRow(doc, list, item, index) {
  */
 
 /**
- * Draw one panel from a store view. While a row is being renamed the item list is left alone,
- * so a background refresh cannot throw away what the user is typing.
- * @param {{ createElement(tag: string): any }} doc
+ * Draw one panel from a store view. While a row is being edited (name or deadline) the item list
+ * is left alone, so a background refresh cannot throw away what the user is typing. `keepRows`
+ * leaves it alone too.
+ * @param {{ createElement(tag: string): any, createElementNS(ns: string, tag: string): any }} doc
  * @param {string} list
  * @param {PanelEls} els
  * @param {{ file: import("./ops.js").ListFile }} view
- * @param {{ status?: string, editingId?: string|null }} [opts]
+ * @param {{ status?: string, editingId?: string|null, keepRows?: boolean }} [opts]
  */
 export function render(doc, list, els, view, opts = {}) {
   const file = view.file;
@@ -141,7 +209,7 @@ export function render(doc, list, els, view, opts = {}) {
 
   els.status.textContent = opts.status ?? "";
 
-  if (!opts.editingId) {
+  if (!opts.editingId && !opts.keepRows) {
     els.items.replaceChildren(...items.map((item, i) => buildRow(doc, list, item, i)));
   }
 
@@ -213,10 +281,12 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
   }
 
   /**
+   * Any change closes an open editor, so the rows are redrawn.
    * @param {string} list
-   * @param {{type: string, id?: string, name?: string}} input
+   * @param {{type: string, id?: string, name?: string, deadline?: string|null}} input
    */
   function act(list, input) {
+    state[list].editingId = null;
     state[list].notice = null;
     store.enqueue(list, input);
     onChange(list);
@@ -272,6 +342,23 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
       return act(list, { type: "rename", id, name });
     },
     /**
+     * Set or remove (null) a deadline; an unchanged or unusable value just leaves edit mode.
+     * @param {string} list
+     * @param {string} id
+     * @param {string|null} deadline
+     * @returns {Promise<void>|null}
+     */
+    setDeadline(list, id, deadline) {
+      state[list].editingId = null;
+      const current = store.getView(list).file.items.find((i) => i.id === id);
+      const usable = deadline === null || isPickable(deadline);
+      if (!usable || !current || (current.deadline ?? null) === deadline) {
+        onChange(list);
+        return null;
+      }
+      return act(list, { type: "deadline", id, deadline });
+    },
+    /**
      * @param {string} list
      * @param {string|null} id
      */
@@ -314,9 +401,46 @@ export function bindPanel(doc, list, root, controller) {
   /** @type {Map<string, any>} one delayed toggle per row */
   const pending = new Map();
 
+  /** @param {string|null} id @returns {any} */
+  const rowOf = (id) => Array.from(els.items.children).find((/** @type {any} */ li) => li.getAttribute("data-id") === id);
+
+  /** Focus the row's calendar button; the add box when the row is gone. */
+  const focusCalendar = (/** @type {string} */ id) => {
+    const button = Array.from(rowOf(id)?.children ?? []).find((/** @type {any} */ c) => c.getAttribute("data-action") === "deadline");
+    /** @type {any} */ (button ?? els.input).focus();
+  };
+
+  /** The items the rows were last built from; null when a row holds an editor. @type {string|null} */
+  let drawn = null;
+  /** The mouse button is down on the list: new rows now would swallow the click. */
+  let pressed = false;
+  let stale = false;
+  /** @type {any} */
+  let releaseTimer;
+
+  /** End of a mouse press: draw what was held back. */
+  const release = () => {
+    clearTimeout(releaseTimer);
+    pressed = false;
+    if (stale) redraw();
+  };
+
   const redraw = () => {
     const { view, status, editingId } = controller.snapshot(list);
-    render(doc, list, els, view, { status, editingId });
+    const items = JSON.stringify(view.file.items);
+    if (editingId || pressed || items === drawn) {
+      stale = !editingId && items !== drawn;
+      render(doc, list, els, view, { status, editingId, keepRows: true });
+      return;
+    }
+    stale = false;
+    drawn = items;
+    // A redraw replaces the rows: keep a keyboard user on the calendar button they were on.
+    const active = /** @type {any} */ (doc.activeElement);
+    const kept = active?.getAttribute?.("data-action") === "deadline" ? active.closest("li") : null;
+    const keptId = kept && rowOf(kept.getAttribute("data-id")) === kept ? kept.getAttribute("data-id") : null;
+    render(doc, list, els, view, { status });
+    if (keptId) focusCalendar(keptId);
   };
 
   const submit = () => {
@@ -331,12 +455,27 @@ export function bindPanel(doc, list, root, controller) {
   });
   els.clear.addEventListener("click", () => controller.clear(list));
 
-  /** @param {HTMLElement} li */
-  function startEdit(li) {
-    const id = li.getAttribute("data-id");
-    const item = controller.snapshot(list).view.file.items.find((i) => i.id === id);
-    if (!id || !item) return;
+  /**
+   * Close an open editor, then mark this row as edited. Closing redraws the rows, so the row is
+   * looked up by its id afterwards.
+   * @param {string} id
+   */
+  function openEditor(id) {
+    if (controller.snapshot(list).editingId) controller.cancelEdit(list);
+    const items = controller.snapshot(list).view.file.items;
+    const index = items.findIndex((i) => i.id === id);
+    const li = rowOf(id);
+    if (index < 0 || !li) return null;
     controller.setEditing(list, id);
+    drawn = null; // the caller replaces the row's content
+    return { li, item: items[index], n: index + 1 };
+  }
+
+  /** @param {string} id */
+  function startEdit(id) {
+    const open = openEditor(id);
+    if (!open) return;
+    const { li, item } = open;
     const input = doc.createElement("input");
     input.type = "text";
     input.className = "edit-input";
@@ -360,6 +499,74 @@ export function bindPanel(doc, list, root, controller) {
     input.select();
   }
 
+  /** @param {string} id */
+  function startDeadline(id) {
+    const open = openEditor(id);
+    if (!open) return;
+    const { li, item, n } = open;
+    const box = doc.createElement("div");
+    box.className = "deadline-edit";
+
+    const input = doc.createElement("input");
+    input.type = "date";
+    input.className = "date-input";
+    input.min = MIN_DATE;
+    input.max = MAX_DATE;
+    const stored = item.deadline;
+    input.value = typeof stored === "string" && isPickable(stored) ? stored : "";
+    input.setAttribute("aria-label", `Deadline, item ${n}: ${item.name}`);
+
+    const button = (/** @type {string} */ text, /** @type {() => void} */ onClick) => {
+      const b = doc.createElement("button");
+      b.className = "edit-btn";
+      b.setAttribute("type", "button");
+      b.textContent = text;
+      b.addEventListener("click", () => {
+        release(); // the press is over: closing the editor must draw the row before it gets the focus
+        onClick();
+      });
+      return b;
+    };
+    const cancel = () => {
+      controller.cancelEdit(list);
+      focusCalendar(id);
+    };
+    const finish = (/** @type {string|null} */ deadline) => {
+      controller.setDeadline(list, id, deadline);
+      focusCalendar(id);
+    };
+    const save = () => {
+      if (canSave()) finish(input.value);
+    };
+    // An unchanged date cannot be saved: closing would look like a save.
+    const canSave = () => isPickable(input.value) && input.value !== stored;
+
+    const saveButton = button(TEXT.save, save);
+    const update = () => { saveButton.disabled = !canSave(); };
+    input.addEventListener("input", update);
+    input.addEventListener("change", update);
+    update();
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        if (!e.repeat) save(); // the Enter that opened the editor may still be held
+      }
+    });
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    });
+
+    box.appendChild(input);
+    box.appendChild(saveButton);
+    if (stored != null) box.appendChild(button(TEXT.noDeadline, () => finish(null)));
+    box.appendChild(button(TEXT.cancel, cancel));
+    li.replaceChildren(box);
+    input.focus();
+  }
+
   els.items.addEventListener("click", (/** @type {MouseEvent} */ e) => {
     const target = /** @type {Element} */ (e.target);
     const btn = target.closest("[data-action]");
@@ -367,22 +574,43 @@ export function bindPanel(doc, list, root, controller) {
     if (!btn || !li) return;
     const id = li.getAttribute("data-id");
     if (!id) return;
+    release(); // the rows held back during the press, before an editor opens in one of them
     const action = btn.getAttribute("data-action");
     if (action === "delete") controller.remove(list, id);
-    else if (action === "edit") startEdit(li);
+    else if (action === "edit") startEdit(id);
+    else if (action === "deadline") startDeadline(id);
     else if (action === "toggle") {
       if (e.detail > 1) return; // second click of a double-click
       clearTimeout(pending.get(id));
       pending.set(id, setTimeout(() => { pending.delete(id); controller.toggle(list, id); }, CLICK_DELAY_MS));
     }
   });
+  // New rows between press and release would swallow the click, whether a sync or a rename closing on
+  // blur draws them. So they wait for the click, which comes right after mouseup.
+  els.items.addEventListener("mousedown", (/** @type {MouseEvent} */ e) => {
+    if (e.button !== 0) return;
+    pressed = true;
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(release, MAX_PRESS_MS);
+  });
+  doc.addEventListener("mouseup", () => {
+    if (!pressed) return;
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(release, 0);
+  });
+  // A held Enter that saved or cancelled lands on the calendar button: it must not open the editor again.
+  els.items.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter" && e.repeat && /** @type {Element} */ (e.target).closest('[data-action="deadline"]')) e.preventDefault();
+  });
   els.items.addEventListener("dblclick", (/** @type {MouseEvent} */ e) => {
     const target = /** @type {Element} */ (e.target);
     const li = target.closest("li");
     if (!li || !target.closest('[data-action="toggle"]')) return;
     const id = li.getAttribute("data-id");
-    if (id) { clearTimeout(pending.get(id)); pending.delete(id); }
-    startEdit(li);
+    if (!id) return;
+    clearTimeout(pending.get(id));
+    pending.delete(id);
+    startEdit(id);
   });
 
   return redraw;

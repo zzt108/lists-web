@@ -19,7 +19,7 @@ const storage = {
 const item = (id, name, done = false) => ({ id, name, done, addedBy: "claude", addedAt: "2026-12-21T09:00:00Z", doneAt: done ? "2026-12-21T09:30:00Z" : null });
 const remote = {
   shopping: { file: { list: "shopping", items: [item("s2", "bread"), item("s1", "milk")] }, sha: "sha0", etag: "e0" },
-  todo: { file: { list: "todo", items: [item("t1", "call dentist")] }, sha: "sha0", etag: "e0" },
+  todo: { file: { list: "todo", items: [{ ...item("t2", "renew library card"), deadline: "2027-01-15" }, item("t1", "call dentist")] }, sha: "sha0", etag: "e0" },
 };
 const fake = { offline: false, remote, commits: [] };
 window.fake = fake;

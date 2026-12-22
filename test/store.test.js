@@ -279,3 +279,38 @@ test("a non-client error is not swallowed", async () => {
   client.failGet = new TypeError("bug");
   await assert.rejects(store.sync("shopping"), TypeError);
 });
+
+test("deadline ops: queue keeps date or null, commit messages match the app", async () => {
+  const path = ".data/todo.json";
+  const { store, client, storage } = setup({ [path]: { list: "todo", items: [item("t1", "tax return")] } });
+  await store.sync("todo");
+  store.enqueue("todo", { type: "deadline", id: "t1", deadline: "2026-12-30" });
+  assert.deepEqual(JSON.parse(storage.getItem("lists.queue.todo")), [{ type: "deadline", id: "t1", deadline: "2026-12-30" }]);
+  assert.equal(store.getView("todo").file.items[0].deadline, "2026-12-30");
+  await store.sync("todo");
+  assert.equal(client.puts.at(-1).message, "Set deadline of tax return to 2026-12-30");
+
+  store.enqueue("todo", { type: "deadline", id: "t1", deadline: null });
+  assert.deepEqual(JSON.parse(storage.getItem("lists.queue.todo")), [{ type: "deadline", id: "t1", deadline: null }]);
+  await store.sync("todo");
+  assert.equal(client.puts.at(-1).message, "Remove deadline of tax return");
+  assert.equal(client.files.get(path).file.items[0].deadline, null);
+});
+
+test("deadline: a rename made elsewhere is kept; a removed to-do commits nothing", async () => {
+  const path = ".data/todo.json";
+  const { store, client } = setup({ [path]: { list: "todo", items: [item("t1", "tax return")] } });
+  await store.sync("todo");
+  store.enqueue("todo", { type: "deadline", id: "t1", deadline: "2026-12-30" });
+  client.external(path, (f) => { f.items[0].name = "tax form"; });
+  await store.sync("todo");
+  const saved = client.files.get(path).file.items[0];
+  assert.deepEqual([saved.name, saved.deadline], ["tax form", "2026-12-30"]);
+
+  store.enqueue("todo", { type: "deadline", id: "t1", deadline: "2027-01-01" });
+  client.external(path, (f) => { f.items = []; });
+  const puts = client.puts.length;
+  await store.sync("todo");
+  assert.equal(client.puts.length, puts);
+  assert.equal(store.getView("todo").queue.length, 0);
+});
