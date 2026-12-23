@@ -693,11 +693,29 @@ export function bindPanel(doc, list, root, controller) {
       pending.set(id, { timer, done });
     }
   });
+  // A click in Reserved, also on its header, moves the page. So the second click of a double-click hits
+  // something else: another name, the header, or even Clear or a delete button of the list. It does nothing.
+  let moved = false;
+  for (const type of els.reserved ? ["mousedown", "click", "dblclick"] : []) {
+    doc.addEventListener(type, (/** @type {any} */ e) => {
+      if (e.detail < 2) moved = false;
+      if (!moved) return;
+      e.preventDefault(); // on mousedown it also keeps the focus where the redraw put it
+      e.stopPropagation();
+    }, true);
+  }
   els.reserved?.addEventListener("click", (/** @type {MouseEvent} */ e) => {
     const btn = /** @type {any} */ (e.target).closest("[data-action]");
     const name = btn?.closest("li")?.getAttribute("data-name");
+    if (e.detail > 1) { // second click of a double-click that began on the header or outside the section
+      e.preventDefault(); // the header does not open or close again
+      (btn ?? els.reservedHead).focus();
+      release();
+      return;
+    }
+    moved = true;
+    (btn ?? els.reservedHead).focus(); // not every browser does this on a click; the redraw moves the focus on from here
     if (!name) return; // the header: the browser opens and closes the section
-    btn.focus(); // not every browser does this on a click; the redraw moves the focus on from here
     release();
     if (btn.getAttribute("data-action") === "forget") controller.forget(list, name);
     else controller.add(list, name);

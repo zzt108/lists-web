@@ -1049,3 +1049,90 @@ test("a held Enter does not delete one name after the other", async () => {
   assert.equal(button.fire("keydown", { key: "Enter" }).defaultPrevented, false);
   assert.equal(button.fire("keydown", { key: "Enter", repeat: true }).defaultPrevented, true);
 });
+
+/** The second click of a double-click; the browser reports the detail 2 for the press too. */
+const secondClick = (el) => [el.fire("mousedown", { detail: 2 }), el.fire("click", { detail: 2 }), el.fire("dblclick", { detail: 2 })];
+
+test("the second click of a double-click in the section does nothing, wherever it lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const targets = {
+    "the next name": (p) => reservedButton(p.els, "tea", "put-back"),
+    "the next delete button": (p) => reservedButton(p.els, "tea", "forget"),
+    "the header": (p) => p.els.reservedHead,
+    "Clear": (p) => p.els.clear,
+    "a delete button of the list": (p) => action(p.row("b"), "delete"),
+    "a name of the list": (p) => action(p.row("b"), "toggle"),
+  };
+  for (const act of ["put-back", "forget"]) {
+    for (const [where, target] of Object.entries(targets)) {
+      const p = await boundPanel(shopping([item("b", "bread", true)], ["milk", "tea"]));
+      reservedButton(p.els, "milk", act).click();
+      const events = secondClick(target(p)); // the page moved: this is under the mouse now
+      assert.deepEqual(events.map((e) => e.defaultPrevented), [true, true, true], `${act}, ${where}`);
+      t.mock.timers.tick(1000);
+      assert.equal(p.queue().length, 1, `${act}, ${where}`);
+      assert.equal(p.controller.snapshot("shopping").editingId, null, `${act}, ${where}`);
+      assert.equal(p.d.activeElement, reservedButton(p.els, "tea", act), `${act}, ${where}`);
+      await p.settle();
+      reservedButton(p.els, "tea", act).fire("mousedown");
+      reservedButton(p.els, "tea", act).click();
+      assert.equal(section(p.els), null, `${act}, ${where}: a separate click counts`);
+      await p.settle();
+    }
+  }
+});
+
+test("a double-click that began elsewhere does nothing in the section, but draws what was held back", async () => {
+  for (const act of ["put-back", "forget"]) {
+    const p = await boundPanel(shopping([item("m", "milk", true)], ["tea"]));
+    p.els.clear.click();
+    await p.settle();
+    const button = reservedButton(p.els, "milk", act); // Clear moved it under the mouse
+    button.fire("mousedown", { detail: 2 });
+    p.remote.file.reserved.push("eggs");
+    await p.settle();
+    assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"], "held back");
+    button.fire("click", { detail: 2 });
+    assert.deepEqual(p.queue(), [], act);
+    assert.deepEqual(section(p.els), ["Reserved (3)", "milk", "tea", "eggs"], act);
+    assert.equal(p.d.activeElement, reservedButton(p.els, "milk", act), act);
+  }
+});
+
+test("a double-click on the header opens the section and does not close it again", async () => {
+  const p = await boundPanel(shopping([], ["milk"]));
+  assert.equal(p.els.reservedHead.fire("click").defaultPrevented, false);
+  assert.equal(p.els.reservedHead.fire("click", { detail: 2 }).defaultPrevented, true);
+  assert.equal(p.d.activeElement, p.els.reservedHead);
+});
+
+test("the second click of a double-click on the header does nothing, wherever it lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const targets = {
+    "a delete button of the list": (p) => action(p.row("b"), "delete"),
+    "a name of the list": (p) => action(p.row("b"), "toggle"),
+    "Clear": (p) => p.els.clear,
+  };
+  for (const [where, target] of Object.entries(targets)) {
+    const p = await boundPanel(shopping([item("b", "bread", true)], ["milk"]));
+    p.els.reservedHead.click();
+    const events = secondClick(target(p)); // the section closed and the page moved
+    assert.deepEqual(events.map((e) => e.defaultPrevented), [true, true, true], where);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(p.queue(), [], where);
+    assert.equal(p.controller.snapshot("shopping").editingId, null, where);
+    assert.equal(p.d.activeElement, p.els.reservedHead, where);
+    action(p.row("b"), "delete").click();
+    assert.equal(p.queue().length, 1, `${where}: a separate click counts`);
+    await p.settle();
+  }
+});
+
+test("the keyboard works in the section: its clicks have the detail 0", async () => {
+  const p = await boundPanel(shopping([], ["milk", "tea", "jam"]));
+  assert.equal(p.els.reservedHead.fire("click", { detail: 0 }).defaultPrevented, false);
+  reservedButton(p.els, "milk", "forget").fire("click", { detail: 0 });
+  reservedButton(p.els, "tea", "put-back").fire("click", { detail: 0 });
+  assert.deepEqual(section(p.els), ["Reserved (1)", "jam"]);
+  await p.settle();
+});

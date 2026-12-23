@@ -370,6 +370,16 @@ test("putting back is a normal add: on top, not bought, and reserved no longer s
   assert.deepEqual(visibleReserved(file), []);
 });
 
+test("putting back works beside an item without a text name, which stays as it is", () => {
+  for (const damaged of [{ id: "a", done: false }, item("a", 7), item("a", null)]) {
+    const { file, refused } = applyOp({ items: [damaged], reserved: ["milk"] }, { type: "add", id: "n", name: "milk" }, ctx);
+    assert.equal(refused, null);
+    assert.deepEqual(file.items.map((i) => i.id), ["n", "a"]);
+    assert.equal(file.items[1], damaged);
+    assert.equal(isDuplicate([damaged, item("b", "Milk")], "milk"), true, "the items after it are still compared");
+  }
+});
+
 test("putting back a name that was bought meanwhile unticks it, without a second row", () => {
   const f = withReserved(shop(item("a", "milk", true), item("b", "bread")), ["milk"]);
   const { file } = applyOp(f, { type: "add", id: "n", name: "milk" }, ctx);

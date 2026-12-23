@@ -83,7 +83,7 @@ const key = (name) => name.trim().normalize("NFC").toLowerCase();
  */
 export function findDuplicate(items, name) {
   const k = key(name);
-  return items.find((i) => key(i.name) === k);
+  return items.find((i) => typeof i.name === "string" && key(i.name) === k); // one without a readable name matches nothing
 }
 
 /**

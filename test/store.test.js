@@ -384,6 +384,48 @@ test("Clear, put back and forget in one sync: the messages, and what is saved", 
   assert.deepEqual([names(saved), saved.reserved], [["milk"], ["milk"]]);
 });
 
+test("put back beside an item without a name: it is saved, and the damaged item is kept", async () => {
+  const damaged = { id: "a", done: false };
+  const { store, client } = setup({ [PATH]: { items: [damaged], reserved: ["milk"] } });
+  await store.sync("shopping");
+  store.enqueue("shopping", { type: "add", name: "milk" });
+  assert.deepEqual(names(store.getView("shopping").file), ["milk", undefined]);
+  assert.deepEqual(await store.sync("shopping"), { ok: true, refused: [], changed: true });
+  assert.deepEqual(client.commits, ["Add milk to shopping"]);
+  const saved = client.files.get(PATH).file;
+  assert.deepEqual([names(saved), saved.items[1], saved.reserved], [["milk", undefined], damaged, ["milk"]]);
+  assert.equal(store.getView("shopping").queue.length, 0);
+});
+
+test("a conflict with tick, Clear, forget and add in the queue: all replayed on the file the other save left", async () => {
+  const { store, client } = setup({ [PATH]: {
+    list: "shopping", items: [item("m", "milk"), item("b", "bread", true), item("e", "eggs")], reserved: ["tea", "jam"],
+  } });
+  await store.sync("shopping");
+  store.enqueue("shopping", { type: "toggle", id: "m", done: true });
+  store.enqueue("shopping", { type: "clear" });
+  store.enqueue("shopping", { type: "forget", name: "tea" });
+  store.enqueue("shopping", { type: "add", name: "milk" });
+  // Meanwhile: rice is new, eggs are bought, bread is gone, and rum was reserved.
+  client.beforePut = () => client.external(PATH, (f) => {
+    f.items = [item("r", "rice"), item("m", "milk"), item("e", "eggs", true)];
+    f.reserved = ["rum", "tea", "jam"];
+  });
+  const conflicts = [];
+  const { putFile } = client;
+  client.putFile = (...args) => putFile(...args).catch((e) => { conflicts.push(e.status); throw e; });
+
+  assert.deepEqual(await store.sync("shopping"), { ok: true, refused: [], changed: true });
+  assert.deepEqual(conflicts, [409]);
+  assert.deepEqual(client.puts.map((p) => p.sha), ["s1", "s2"]);
+  assert.deepEqual(client.puts[0].file.reserved, ["milk", "bread", "jam"], "the rejected save knew nothing of the other one");
+  const saved = client.files.get(PATH).file;
+  assert.deepEqual(saved.items.map((i) => [i.name, i.done]), [["milk", false], ["rice", false]]);
+  assert.deepEqual(saved.reserved, ["milk", "eggs", "rum", "jam"]);
+  assert.deepEqual(client.commits, ["Tick milk; Clear 2 done items from shopping; Remove tea from reserved; +1 more"]);
+  assert.deepEqual(store.getView("shopping"), { file: saved, queue: [], refused: [] });
+});
+
 // ---- the fake client itself -----------------------------------------------------------------
 const fileOf = (...items) => ({ [PATH]: { list: "shopping", items } });
 const remoteItems = (client) => client.files.get(PATH).file.items;
