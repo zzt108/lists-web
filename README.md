@@ -6,7 +6,7 @@ the page reads and writes them through the GitHub Contents API with a fine-grain
 personal access token (PAT) that you paste into the page. Plain ES modules, no build,
 no dependencies.
 
-Clear on the shopping list moves the bought names to **Reserved** (`reserved` in `shopping.json`, at most 99):
+A ticked item goes to the end of its list. **Put away** on the shopping list moves the bought names to **Reserved** (`reserved` in `shopping.json`, at most 99):
 a click there puts a name back on the list, and its × button deletes it for good.
 
 ## Run the tests
