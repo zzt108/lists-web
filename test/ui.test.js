@@ -41,22 +41,23 @@ test("the render and main sources never use an HTML-parsing API", () => {
   }
 });
 
-test("hero and total line: some bought, all bought, to-do wording", () => {
+test("hero and button: some bought, all bought, to-do wording; no counter", () => {
   const els = panelEls();
   render(doc, "shopping", els, view([item("a", "milk"), item("b", "eggs", true)]));
   assert.equal(els.hero.textContent, "1 to buy");
   assert.equal(els.hero.className, "hero");
-  assert.equal(els.total.textContent, "1 of 2 bought");
+  assert.equal(els.total.textContent, "");
   assert.equal(els.clear.hidden, false);
-  assert.equal(els.clear.getAttribute("aria-label"), "Clear 1 bought");
+  assert.equal(els.clear.getAttribute("aria-label"), "Move 1 bought to Reserved");
 
   render(doc, "shopping", els, view([item("a", "milk", true)]));
   assert.equal(els.hero.className, "hero all-done");
-  assert.equal(els.total.textContent, "All 1 bought");
+  assert.equal(els.total.textContent, "");
 
   render(doc, "todo", els, view([item("a", "call", false), item("b", "pay", true)], "todo"));
   assert.equal(els.hero.textContent, "1 to do");
-  assert.equal(els.total.textContent, "1 of 2 done");
+  assert.equal(els.total.textContent, "");
+  assert.equal(els.clear.getAttribute("aria-label"), "Clear 1 done");
 });
 
 test("empty list: empty state texts, no total row, no Clear", () => {
@@ -69,6 +70,23 @@ test("empty list: empty state texts, no total row, no Clear", () => {
   assert.equal(els.foot.hidden, true);
   assert.equal(els.clear.hidden, true);
   assert.equal(els.items.children.length, 0);
+});
+
+test("the line under the list is hidden when it has neither a text nor a button", () => {
+  const els = panelEls();
+  render(doc, "shopping", els, view([item("a", "milk")]));
+  assert.equal(els.foot.hidden, true);
+  render(doc, "shopping", els, view([item("a", "milk", true)]));
+  assert.equal(els.foot.hidden, false);
+  render(doc, "shopping", els, view(Array.from({ length: 99 }, (_, i) => item(`i${i}`, `item ${i}`))));
+  assert.equal(els.foot.hidden, false);
+  assert.equal(els.clear.hidden, true);
+});
+
+test("the button says Put away on Shopping and Clear on To-do", () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const labels = [...html.matchAll(/data-role="clear">([^<]*)</g)].map((m) => m[1]);
+  assert.deepEqual(labels, ["Put away", "Clear"]);
 });
 
 test("a full list shows List full and disables the add box", () => {
@@ -91,6 +109,18 @@ test("rows keep the store order (newest first) and carry ids and labels", () => 
   assert.equal(r2.className, "row done");
   assert.equal(r1.children[0].getAttribute("aria-label"), "Not bought, item 1: new");
   assert.equal(r2.children[0].getAttribute("aria-pressed"), "true");
+});
+
+test("a done item goes to the end and comes back when it is unticked, on both lists; the labels follow", () => {
+  for (const list of ["shopping", "todo"]) {
+    const els = panelEls();
+    const ids = () => els.items.children.map((r) => r.getAttribute("data-id"));
+    render(doc, list, els, view([item("a", "milk", true), item("b", "eggs"), item("c", "bread")], list));
+    assert.deepEqual(ids(), ["b", "c", "a"]);
+    assert.match(els.items.children[2].children[0].getAttribute("aria-label"), /, item 3: milk$/);
+    render(doc, list, els, view([item("a", "milk"), item("b", "eggs"), item("c", "bread")], list));
+    assert.deepEqual(ids(), ["a", "b", "c"]);
+  }
 });
 
 test("the item list is left alone while a row is being renamed", () => {
@@ -467,6 +497,12 @@ test("Cancel and Escape close without a change and give the focus back", async (
   assert.equal(p.queue().length, 0);
 });
 
+test("an open deadline editor has the number the row had on the screen", async () => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
+  assert.equal(p.open("a").input.getAttribute("aria-label"), "Deadline, item 2: call");
+  assert.equal(p.open("b").input.getAttribute("aria-label"), "Deadline, item 1: pay");
+});
+
 // ---- a redraw never swallows a click --------------------------------------------------------
 const settled = () => new Promise((r) => setTimeout(r, 5));
 
@@ -484,7 +520,7 @@ test("new rows wait for the end of a mouse press, so the click still counts", as
   p.remote.file.items.push(todoItem("b", "pay", null));
   await p.settle();
   assert.equal(p.row("b"), undefined, "held back");
-  assert.equal(p.els.total.textContent, "0 of 2 done", "the rest of the panel is up to date");
+  assert.equal(p.els.hero.textContent, "2 to do", "the rest of the panel is up to date");
   p.d.fire("mouseup");
   assert.ok(all(p.els.items).includes(del), "still there when the browser looks for the click");
   del.click();
@@ -973,7 +1009,7 @@ test("a refresh during a mouse press on the section waits, so the click still co
   const p = await boundPanel(shopping([], ["milk", "tea"]));
   const button = reservedButton(p.els, "milk", "forget");
   button.fire("mousedown");
-  p.remote.file = shopping([item("n", "eggs")], ["jam", "milk", "tea"]);
+  p.remote.file = shopping([item("n", "eggs", true)], ["jam", "milk", "tea"]);
   await p.settle();
   assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"], "held back");
   assert.equal(p.row("n"), undefined, "new list rows would move the section away from the mouse");

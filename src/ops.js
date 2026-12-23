@@ -262,18 +262,22 @@ export function heroText(list, file) {
 }
 
 /**
- * Total line under the list; null means the list is empty (empty state).
- * @param {string} list
+ * The line under the list: only a full list has one.
  * @param {ListFile} file
  * @returns {string|null}
  */
-export function totalLine(list, file) {
-  const n = file.items.length;
-  if (n === 0) return null;
-  if (n >= MAX_ITEMS) return REFUSED_FULL;
-  const word = list === "todo" ? "done" : "bought";
-  const done = n - leftCount(file);
-  return done === n ? `All ${n} ${word}` : `${done} of ${n} ${word}`;
+export function totalLine(file) {
+  return file.items.length >= MAX_ITEMS ? REFUSED_FULL : null;
+}
+
+/**
+ * The items as every screen shows them: open ones first, done ones after them, in file order inside
+ * both groups. The file keeps its own order, so an unticked item returns to its place.
+ * @param {ListFile} file
+ * @returns {Item[]}
+ */
+export function displayItems(file) {
+  return [...file.items.filter((i) => !i.done), ...file.items.filter((i) => i.done)];
 }
 
 /** @param {ListFile} file */

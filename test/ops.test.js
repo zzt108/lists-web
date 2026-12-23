@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeName, isDuplicate, applyOp, replay,
-  leftCount, heroText, totalLine, serialize, parse, isDate, dueText,
+  leftCount, heroText, totalLine, displayItems, serialize, parse, isDate, dueText,
   reservedNames, visibleReserved,
 } from "../src/ops.js";
 
@@ -194,15 +194,28 @@ test("leftCount, heroText", () => {
   assert.equal(heroText("todo", { ...f, list: "todo" }), "3 to do");
 });
 
-test("totalLine: partial, all done, full, empty, to-do wording", () => {
-  const f = shop(item("1", "a", true), item("2", "b", true), item("3", "c"), item("4", "d"), item("5", "e"));
-  assert.equal(totalLine("shopping", f), "2 of 5 bought");
-  const all = shop(...[1, 2, 3, 4, 5].map((n) => item("i" + n, "n" + n, true)));
-  assert.equal(totalLine("shopping", all), "All 5 bought");
-  assert.equal(totalLine("todo", { ...all, list: "todo" }), "All 5 done");
-  assert.equal(totalLine("todo", { ...f, list: "todo" }), "2 of 5 done");
-  assert.equal(totalLine("shopping", many(99)), "List full");
-  assert.equal(totalLine("shopping", shop()), null);
+test("totalLine: only a full list has one", () => {
+  assert.equal(totalLine(many(99)), "List full");
+  assert.equal(totalLine(many(98)), null);
+  assert.equal(totalLine(shop(item("1", "a", true), item("2", "b"))), null);
+  assert.equal(totalLine(shop(item("1", "a", true))), null);
+  assert.equal(totalLine(shop()), null);
+});
+
+test("displayItems: done items come last, file order inside both groups, on both lists", () => {
+  for (const list of [shop, todo]) {
+    const f = list(item("1", "a", true), item("2", "b"), item("3", "c", true), item("4", "d"));
+    assert.deepEqual(displayItems(f).map((i) => i.id), ["2", "4", "1", "3"]);
+    assert.deepEqual(f.items.map((i) => i.id), ["1", "2", "3", "4"], "the file keeps its order");
+  }
+});
+
+test("displayItems: an unticked item returns to its place", () => {
+  const f = shop(item("1", "a"), item("2", "b"), item("3", "c"));
+  const toggle = (file, done) => applyOp(file, { type: "toggle", id: "2", done }, ctx).file;
+  const ticked = toggle(f, true);
+  assert.deepEqual(displayItems(ticked).map((i) => i.id), ["1", "3", "2"]);
+  assert.deepEqual(displayItems(toggle(ticked, false)).map((i) => i.id), ["1", "2", "3"]);
 });
 
 test("serialize: 2-space indent, final newline; parse round-trips unknown fields", () => {

@@ -4,7 +4,7 @@
 // Three parts: pure-ish rendering (render, buildRow, statusText), the controller (actions, sync
 // state; no DOM) and the DOM binding (event listeners; only this part needs a real browser).
 
-import { heroText, totalLine, leftCount, normalizeName, isDate, dueText, visibleReserved, MAX_ITEMS } from "./ops.js";
+import { heroText, totalLine, displayItems, leftCount, normalizeName, isDate, dueText, visibleReserved, MAX_ITEMS } from "./ops.js";
 
 export const TEXT = {
   emptyTitle: "Start your list",
@@ -41,8 +41,12 @@ const isPickable = (text) => isDate(text) && text >= MIN_DATE && text <= MAX_DAT
 
 /** @param {string} list */
 const placeholderFor = (list) => (list === "todo" ? "Add a to-do" : "Add an item");
-/** @param {string} list */
-const doneWord = (list) => (list === "todo" ? "done" : "bought");
+/**
+ * What the button does, for screen readers.
+ * @param {string} list
+ * @param {number} n
+ */
+const clearLabel = (list, n) => (list === "todo" ? `Clear ${n} done` : `Move ${n} bought to Reserved`);
 
 /**
  * @param {number} n
@@ -238,9 +242,10 @@ function buildReservedRow(doc, name, full) {
  */
 export function render(doc, list, els, view, opts = {}) {
   const file = view.file;
-  const items = file.items;
+  const items = displayItems(file);
   const full = items.length >= MAX_ITEMS;
-  const anyDone = items.some((i) => i.done);
+  const doneCount = items.length - leftCount(file);
+  const total = totalLine(file);
 
   els.hero.textContent = heroText(list, file);
   els.hero.className = items.length > 0 && leftCount(file) === 0 ? "hero all-done" : "hero";
@@ -256,7 +261,7 @@ export function render(doc, list, els, view, opts = {}) {
     els.items.replaceChildren(...items.map((item, i) => buildRow(doc, list, item, i)));
     // With the rows, because these two also move what is below them.
     els.empty.hidden = items.length > 0;
-    els.foot.hidden = items.length === 0;
+    els.foot.hidden = total === null && doneCount === 0;
   }
   if (els.reserved && !opts.keepReserved) {
     const names = visibleReserved(file);
@@ -268,10 +273,9 @@ export function render(doc, list, els, view, opts = {}) {
   els.emptyTitle.textContent = TEXT.emptyTitle;
   els.emptyHint.textContent = TEXT.emptyHint;
 
-  els.total.textContent = totalLine(list, file) ?? "";
-  els.clear.hidden = !anyDone;
-  const doneCount = items.filter((i) => i.done).length;
-  els.clear.setAttribute("aria-label", `Clear ${doneCount} ${doneWord(list)}`);
+  els.total.textContent = total ?? "";
+  els.clear.hidden = doneCount === 0;
+  els.clear.setAttribute("aria-label", clearLabel(list, doneCount));
 }
 
 /**
@@ -567,7 +571,7 @@ export function bindPanel(doc, list, root, controller) {
   function openEditor(id) {
     runWaitingToggles();
     if (controller.snapshot(list).editingId) controller.cancelEdit(list);
-    const items = controller.snapshot(list).view.file.items;
+    const items = displayItems(controller.snapshot(list).view.file);
     const index = items.findIndex((i) => i.id === id);
     const li = rowOf(id);
     if (index < 0 || !li) return null;
