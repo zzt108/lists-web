@@ -283,7 +283,7 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
   /**
    * Any change closes an open editor, so the rows are redrawn.
    * @param {string} list
-   * @param {{type: string, id?: string, name?: string, deadline?: string|null}} input
+   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null}} input
    */
   function act(list, input) {
     state[list].editingId = null;
@@ -321,7 +321,12 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
       if (store.getView(list).file.items.length >= MAX_ITEMS) return null;
       return act(list, { type: "add", name });
     },
-    toggle: (/** @type {string} */ list, /** @type {string} */ id) => act(list, { type: "toggle", id }),
+    /**
+     * @param {string} list
+     * @param {string} id
+     * @param {boolean} done the state the clicked row asks for
+     */
+    toggle: (list, id, done) => act(list, { type: "toggle", id, done }),
     remove: (/** @type {string} */ list, /** @type {string} */ id) => act(list, { type: "delete", id }),
     clear: (/** @type {string} */ list) => act(list, { type: "clear" }),
     /**
@@ -398,7 +403,7 @@ export function findPanelElements(root) {
  */
 export function bindPanel(doc, list, root, controller) {
   const els = findPanelElements(root);
-  /** @type {Map<string, any>} one delayed toggle per row */
+  /** @type {Map<string, { timer: any, done: boolean }>} one delayed toggle per row, with the state it asks for */
   const pending = new Map();
 
   /** @param {string|null} id @returns {any} */
@@ -444,6 +449,7 @@ export function bindPanel(doc, list, root, controller) {
   };
 
   const submit = () => {
+    runWaitingToggles(); // first, so that a name ticked a moment ago is unticked and not refused
     if (controller.add(list, els.input.value) !== null) els.input.value = "";
   };
   els.add.addEventListener("click", submit);
@@ -453,14 +459,23 @@ export function bindPanel(doc, list, root, controller) {
       submit();
     }
   });
-  els.clear.addEventListener("click", () => controller.clear(list));
+  els.clear.addEventListener("click", () => {
+    runWaitingToggles(); // first, so that Clear also takes the rows ticked a moment ago
+    controller.clear(list);
+  });
 
-  /** Run the delayed toggles now: a late one would close an editor opened in the meantime. */
+  // The timers end with the page; the queue is stored at once and sent on the next visit.
+  doc.addEventListener("visibilitychange", () => {
+    if (doc.visibilityState === "hidden") runWaitingToggles();
+  });
+  doc.defaultView?.addEventListener("pagehide", runWaitingToggles);
+
+  /** Run the delayed toggles now: a late one would close an editor opened meanwhile, or miss a Clear. */
   function runWaitingToggles() {
-    const ids = [...pending.keys()];
-    for (const timer of pending.values()) clearTimeout(timer);
+    const toggles = [...pending];
+    for (const [, { timer }] of toggles) clearTimeout(timer);
     pending.clear();
-    for (const id of ids) controller.toggle(list, id);
+    for (const [id, { done }] of toggles) controller.toggle(list, id, done);
   }
 
   /**
@@ -590,8 +605,11 @@ export function bindPanel(doc, list, root, controller) {
     else if (action === "deadline") startDeadline(id);
     else if (action === "toggle") {
       if (e.detail > 1) return; // second click of a double-click
-      clearTimeout(pending.get(id));
-      pending.set(id, setTimeout(() => { pending.delete(id); controller.toggle(list, id); }, CLICK_DELAY_MS));
+      // From the clicked button itself: the rows may have been redrawn since the user saw it.
+      const done = btn.getAttribute("aria-pressed") !== "true";
+      clearTimeout(pending.get(id)?.timer);
+      const timer = setTimeout(() => { pending.delete(id); controller.toggle(list, id, done); }, CLICK_DELAY_MS);
+      pending.set(id, { timer, done });
     }
   });
   // New rows between press and release would swallow the click, whether a sync or a rename closing on
@@ -617,7 +635,7 @@ export function bindPanel(doc, list, root, controller) {
     if (!li || !target.closest('[data-action="toggle"]')) return;
     const id = li.getAttribute("data-id");
     if (!id) return;
-    clearTimeout(pending.get(id));
+    clearTimeout(pending.get(id)?.timer);
     pending.delete(id);
     startEdit(id);
   });

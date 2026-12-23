@@ -17,11 +17,12 @@
  * @property {Item[]} items
  *
  * @typedef {{type:"add", id:string, name:string}
- *   | {type:"toggle", id:string}
+ *   | {type:"toggle", id:string, done?:boolean}
  *   | {type:"rename", id:string, name:string}
  *   | {type:"delete", id:string}
  *   | {type:"clear"}
  *   | {type:"deadline", id:string, deadline:string|null}} Op
+ *   `done` of a toggle is the wanted state; it is missing only in a queue of the older version, then the toggle flips.
  *
  * @typedef {Object} Ctx
  * @property {() => string} now UTC ISO string without milliseconds
@@ -101,6 +102,8 @@ export function applyOp(file, op, ctx) {
     case "add": {
       const name = normalizeName(op.name);
       if (name === null) return same;
+      // Sent again after a lost answer: this very item is already saved.
+      if (file.items.some((i) => i.id === op.id)) return same;
       const dup = findDuplicate(file.items, name);
       if (dup) {
         if (!dup.done) return { file, refused: REFUSED_DUPLICATE };
@@ -122,7 +125,9 @@ export function applyOp(file, op, ctx) {
     case "toggle": {
       const cur = file.items.find((i) => i.id === op.id);
       if (!cur) return same;
-      const done = !cur.done;
+      const was = cur.done === true; // a missing field is "not done", as in the app
+      const done = op.done ?? !was;
+      if (done === was) return same;
       return {
         file: mapItem(file, op.id, (i) => ({ ...i, done, doneAt: done ? ctx.now() : null })),
         refused: null,

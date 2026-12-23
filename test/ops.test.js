@@ -86,8 +86,41 @@ test("add: 99 items -> dropped with List full; 98 -> accepted", () => {
   assert.equal(applyOp(many(98), { type: "add", id: "n", name: "new" }, ctx).file.items.length, 99);
 });
 
+test("add: an item with the same id is already saved: no change, no refusal, also on a full list", () => {
+  const full = many(99);
+  for (const f of [shop(item("n", "milk")), shop(item("n", "milk", true)), shop(item("n", "oat milk")), full]) {
+    const r = applyOp(f, { type: "add", id: f === full ? "id5" : "n", name: "milk" }, ctx);
+    assert.equal(r.file, f);
+    assert.equal(r.refused, null);
+  }
+});
+
 // ---- task 7
-test("toggle sets and clears doneAt", () => {
+test("toggle with a wanted state sets and clears doneAt", () => {
+  const f = shop(item("a", "milk"));
+  const on = applyOp(f, { type: "toggle", id: "a", done: true }, ctx).file;
+  assert.deepEqual([on.items[0].done, on.items[0].doneAt], [true, "2026-12-21T08:00:00Z"]);
+  const off = applyOp(on, { type: "toggle", id: "a", done: false }, ctx).file;
+  assert.deepEqual([off.items[0].done, off.items[0].doneAt], [false, null]);
+});
+
+test("toggle to the state the item already has changes nothing, doneAt keeps its first value", () => {
+  for (const done of [true, false]) {
+    const f = shop(item("a", "milk", done));
+    const r = applyOp(f, { type: "toggle", id: "a", done }, ctx);
+    assert.equal(r.file, f);
+    assert.equal(r.refused, null);
+  }
+});
+
+test("an item without a done field counts as not done, as in the app", () => {
+  const { done: _done, ...noDone } = item("a", "milk");
+  const f = shop(noDone);
+  assert.equal(applyOp(f, { type: "toggle", id: "a", done: false }, ctx).file, f);
+  assert.equal(applyOp(f, { type: "toggle", id: "a", done: true }, ctx).file.items[0].done, true);
+});
+
+test("toggle queued by the older version (no wanted state) flips", () => {
   const f = shop(item("a", "milk"));
   const on = applyOp(f, { type: "toggle", id: "a" }, ctx).file;
   assert.equal(on.items[0].done, true);

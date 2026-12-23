@@ -8,12 +8,43 @@ import { ConflictError, AuthError, RateLimitError, NetworkError, FormatError } f
 export const MAX_TRIES = 3;
 
 /**
+ * How long after our own save GitHub may still return the version before it. There must be a limit:
+ * a sha is the hash of the content, so a later, correct version can carry a sha that we replaced.
+ */
+export const OLD_READ_LIMIT_MS = 60_000;
+
+/**
  * @typedef {import("./ops.js").ListFile} ListFile
  * @typedef {import("./ops.js").Op} Op
- * @typedef {{ file: ListFile, sha: string, etag: string|null }} Cache
+ * @typedef {{ sha: string, at: string }} Replaced a version our own save replaced, and when
+ * @typedef {{ file: ListFile, sha: string, etag: string|null, replaced: Replaced[] }} Cache
  * @typedef {{ ok: true, refused: string[], changed: boolean }
  *   | { ok: false, reason: "auth"|"rate"|"offline"|"server"|"format"|"conflict" }} SyncResult
  */
+
+/**
+ * Without the entries that are too old, from the future (the clock was moved back) or unreadable.
+ * @param {Replaced[]} replaced
+ * @param {string} now
+ * @returns {Replaced[]}
+ */
+function recent(replaced, now) {
+  return replaced.filter((r) => {
+    const age = Date.parse(now) - Date.parse(r?.at);
+    return age >= 0 && age <= OLD_READ_LIMIT_MS;
+  });
+}
+
+/**
+ * Whether a read that returned `readSha` is older than this cache: another version, which our own
+ * save replaced a short time ago.
+ * @param {Cache} cache
+ * @param {string} readSha
+ * @param {string} now
+ */
+export function isOldRead(cache, readSha, now) {
+  return readSha !== cache.sha && recent(cache.replaced, now).some((r) => r.sha === readSha);
+}
 
 /**
  * @param {Object} deps
@@ -45,7 +76,9 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
   function readCache(/** @type {string} */ list) {
     try {
       const c = JSON.parse(storage.getItem(cacheKey(list)) ?? "null");
-      return c && c.file && Array.isArray(c.file.items) ? c : null;
+      if (!c || !c.file || !Array.isArray(c.file.items)) return null;
+      // The older version stored no list.
+      return { ...c, replaced: Array.isArray(c.replaced) ? c.replaced : [] };
     } catch {
       return null;
     }
@@ -56,7 +89,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
   /**
    * Build an op from UI input and append it to the persisted queue.
    * @param {string} list
-   * @param {{type: string, id?: string, name?: string, deadline?: string|null}} input
+   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null}} input
    * @returns {Op}
    */
   function enqueue(list, input) {
@@ -134,6 +167,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
     for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
       const ops = readQueue(list);
       const cached = readCache(list);
+      const replaced = cached?.replaced ?? [];
       // After a conflict the cache is stale: read without the ETag.
       const r = await client.getFile(path, attempt === 1 ? cached?.etag ?? undefined : undefined);
 
@@ -145,13 +179,16 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
         const empty = { list, items: [] };
         try {
           const created = await client.putFile(path, empty, undefined, `Create ${list}`);
-          fresh = { file: empty, sha: created.sha, etag: null };
+          fresh = { file: empty, sha: created.sha, etag: null, replaced };
         } catch (e) {
           if (e instanceof ConflictError) continue; // someone created it first: read it
           throw e;
         }
       } else if (r.status === 200) {
-        fresh = { file: r.file, sha: r.sha, etag: r.etag ?? null };
+        // Only on the first try: after a conflict GitHub's answer is taken as it is, so a wrong guess corrects itself.
+        fresh = attempt === 1 && cached && isOldRead(cached, r.sha, now())
+          ? cached
+          : { file: r.file, sha: r.sha, etag: r.etag ?? null, replaced };
       } else {
         throw new NetworkError(r.status);
       }
@@ -162,7 +199,8 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
       if (changed) {
         try {
           const put = await client.putFile(path, next, fresh.sha, message);
-          saved = { file: next, sha: put.sha, etag: null };
+          const at = now();
+          saved = { file: next, sha: put.sha, etag: null, replaced: recent([...replaced, { sha: fresh.sha, at }], at) };
         } catch (e) {
           if (e instanceof ConflictError) continue;
           throw e;

@@ -176,7 +176,7 @@ test("tick, rename, delete and clear go through the store", async () => {
   await controller.add("shopping", "milk");
   await controller.add("shopping", "eggs");
   const [eggs, milk] = remote.file.items;
-  await controller.toggle("shopping", milk.id);
+  await controller.toggle("shopping", milk.id, true);
   assert.equal(remote.file.items.find((i) => i.id === milk.id).done, true);
   await controller.rename("shopping", eggs.id, "free-range eggs");
   assert.equal(remote.file.items.find((i) => i.id === eggs.id).name, "free-range eggs");
@@ -293,7 +293,7 @@ async function panel(...items) {
   const messages = [];
   const client = {
     async getFile() { return { status: 200, file: structuredClone(remote.file), sha: remote.sha, etag: "e" }; },
-    async putFile(_p, file, _sha, message) { remote.file = structuredClone(file); messages.push(message); return { sha: "s1" }; },
+    async putFile(_p, file, _sha, message) { remote.file = structuredClone(file); messages.push(message); remote.sha = `s${messages.length}`; return { sha: remote.sha }; },
   };
   let n = 0;
   const store = createStore({ client, storage: memStorage(), now: () => "2026-12-21T10:00:00Z", newId: () => `id${++n}` });
@@ -354,7 +354,7 @@ test("the editor and a typed date survive a background refresh", async () => {
 test("any other change in the panel closes the editor", async () => {
   const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
   p.open("a");
-  await p.controller.toggle("todo", "b");
+  await p.controller.toggle("todo", "b", true);
   assert.equal(p.controller.snapshot("todo").editingId, null);
   assert.ok(action(p.row("a"), "deadline"));
   p.open("a");
@@ -555,12 +555,121 @@ test("clicks on two rows within the delay tick both", async (t) => {
   assert.deepEqual(p.remote.file.items.map((i) => i.done), [true, true]);
 });
 
+test("a click asks for the opposite of what its row shows, for a done row too", async (t) => {
+  const p = await panel(todoItem("a", "call", null), { ...todoItem("b", "pay", null), done: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  action(p.row("b"), "toggle").click();
+  t.mock.timers.tick(CLICK_DELAY_MS);
+  assert.deepEqual(p.queue(), [{ type: "toggle", id: "a", done: true }, { type: "toggle", id: "b", done: false }]);
+  await p.settle();
+  assert.deepEqual(p.messages, ["Tick call", "Untick pay"]);
+});
+
+test("a waiting click keeps the state of the row it was made on, also when the rows are redrawn meanwhile", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.remote.file.items[0].done = true; // ticked on the phone
+  await p.settle();
+  assert.equal(p.row("a").className, "row done", "redrawn");
+  t.mock.timers.tick(CLICK_DELAY_MS);
+  assert.deepEqual(p.queue(), [{ type: "toggle", id: "a", done: true }]);
+  await p.settle();
+  assert.equal(p.remote.file.items[0].done, true);
+  assert.deepEqual(p.messages, []);
+});
+
+test("rows held back during the press are redrawn by the click, which still means the row the user saw", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const main = action(p.row("a"), "toggle");
+  main.fire("mousedown");
+  p.remote.file.items[0].done = true;
+  await p.settle();
+  assert.equal(p.row("a").className, "row", "held back");
+  p.d.fire("mouseup");
+  main.click();
+  assert.equal(p.row("a").className, "row done", "redrawn by the click");
+  t.mock.timers.tick(CLICK_DELAY_MS);
+  assert.deepEqual(p.queue(), [{ type: "toggle", id: "a", done: true }]);
+});
+
+test("an editor opened within the delay sends the state of the clicked row, also after a redraw", async (t) => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.remote.file.items[0].done = true;
+  await p.settle();
+  p.open("b");
+  assert.deepEqual(p.queue(), [{ type: "toggle", id: "a", done: true }]);
+  assert.equal(p.controller.snapshot("todo").editingId, "b");
+  await p.settle();
+  assert.equal(p.remote.file.items[0].done, true);
+});
+
 test("a click on Clear removes the done items and keeps the others", async () => {
   const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
   p.els.clear.click();
   await p.settle();
   assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
   assert.deepEqual(p.messages, ["Clear 1 done item from todo"]);
+});
+
+test("Clear within the double-click delay sends the waiting ticks first and clears those items too", async (t) => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null), todoItem("c", "write", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("b"), "toggle").click();
+  p.els.clear.click();
+  t.mock.timers.tick(CLICK_DELAY_MS * 2); // a late second toggle would show up in the queue
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["c"]);
+  assert.equal(p.queue().length, 0);
+});
+
+test("Clear within the double-click delay keeps a row that was unticked a moment ago", async (t) => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, { ...todoItem("b", "pay", null), done: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.els.clear.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.id, i.done]), [["a", false]]);
+});
+
+test("Add within the double-click delay sends the waiting ticks first, so the same name is unticked and not refused", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.els.input.value = "call";
+  p.els.add.click();
+  assert.equal(p.controller.snapshot("todo").status, "");
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.id, i.done]), [["a", false]]);
+});
+
+for (const [name, leave] of [
+  ["leaving the page", (d) => d.defaultView.fire("pagehide")],
+  ["hiding the page", (d) => { d.visibilityState = "hidden"; d.fire("visibilitychange"); }],
+]) {
+  test(`${name} within the double-click delay queues the waiting tick once`, async (t) => {
+    const p = await panel(todoItem("a", "call", null));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    action(p.row("a"), "toggle").click();
+    leave(p.d);
+    const tick = [{ type: "toggle", id: "a", done: true }];
+    assert.deepEqual(p.queue(), tick, "at once: no timer runs after the page is gone");
+    t.mock.timers.tick(CLICK_DELAY_MS * 2);
+    assert.deepEqual(p.queue(), tick);
+  });
+}
+
+test("showing the page again does not cut the double-click delay short", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.d.fire("visibilitychange");
+  assert.equal(p.queue().length, 0);
 });
 
 test("a double-click renames and does not tick", async (t) => {
