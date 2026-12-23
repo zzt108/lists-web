@@ -32,7 +32,9 @@ export class FakeEl {
   }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
   fire(type, init = {}) {
-    const e = { type, target: this, detail: 1, button: 0, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, ...init };
+    const e = { type, target: this, detail: 1, button: 0, defaultPrevented: false, preventDefault() { e.defaultPrevented = true; }, stopPropagation() { e.stopped = true; }, ...init };
+    for (const fn of this.ownerDoc?.captures[type] ?? []) fn(e);
+    if (e.stopped) return e; // only for the capture listeners of the document
     const path = [];
     for (let n = this; n; n = n.parent) path.push(n);
     for (const n of type === "blur" ? [this] : path) for (const fn of n.listeners[type] ?? []) fn(e);
@@ -48,15 +50,15 @@ export class FakeEl {
     }
     return null;
   }
-  focus() { if (this.ownerDoc) this.ownerDoc.activeElement = this; }
+  focus() { if (this.ownerDoc && !this.disabled) this.ownerDoc.activeElement = this; }
   select() {}
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
 }
 export function makeDoc() {
   const target = () => {
-    const t = { listeners: {} };
-    t.addEventListener = (type, fn) => { (t.listeners[type] ??= []).push(fn); };
+    const t = { listeners: {}, captures: {} };
+    t.addEventListener = (type, fn, capture = false) => { ((capture ? t.captures : t.listeners)[type] ??= []).push(fn); };
     t.fire = (type) => { for (const fn of t.listeners[type] ?? []) fn({ type }); };
     return t;
   };

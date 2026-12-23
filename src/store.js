@@ -139,6 +139,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
           parts.push(`Clear ${n} done ${n === 1 ? "item" : "items"} from ${list}`);
           break;
         }
+        case "forget": parts.push(`Remove ${normalizeName(op.name)} from reserved`); break;
         case "deadline":
           parts.push(op.deadline === null ? `Remove deadline of ${item?.name}` : `Set deadline of ${item?.name} to ${op.deadline}`);
           break;

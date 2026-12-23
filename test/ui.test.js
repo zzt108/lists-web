@@ -1,16 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { render, buildRow, bindPanel, bindTabs, statusText, offlineText, createController, TEXT, CLICK_DELAY_MS } from "../src/ui.js";
+import { render, buildRow, bindPanel, bindTabs, findPanelElements, statusText, offlineText, createController, TEXT, CLICK_DELAY_MS } from "../src/ui.js";
 import { createStore } from "../src/store.js";
 import { AuthError, NetworkError } from "../src/github.js";
 import { makeDoc, all } from "./fake-dom.js";
 
 const doc = makeDoc();
 
-function panelEls(d = doc) {
-  const e = {};
+/** The elements of one panel; only Shopping has the Reserved section. */
+function panelEls(d = doc, withReserved = false) {
+  const e = { reserved: null, reservedHead: null, reservedTitle: null, reservedItems: null };
   for (const k of ["hero", "input", "add", "status", "items", "empty", "emptyTitle", "emptyHint", "foot", "total", "clear"]) e[k] = d.createElement("div");
+  if (withReserved) {
+    e.reserved = d.createElement("details");
+    e.reservedHead = e.reserved.appendChild(d.createElement("summary"));
+    e.reservedTitle = e.reservedHead.appendChild(d.createElement("span"));
+    e.reservedItems = e.reserved.appendChild(d.createElement("ul"));
+  }
   return e;
 }
 const item = (id, name, done = false) => ({ id, name, done, addedBy: "pc", addedAt: "2026-12-21T10:00:00Z", doneAt: null });
@@ -284,12 +291,17 @@ test("an unreadable deadline is never drawn", () => {
 });
 
 // ---- deadline editor (bound panel, real controller and store) -------------------------------
-async function panel(...items) {
+const panel = (...items) => boundPanel({ list: "todo", items });
+async function boundPanel(file) {
+  const { list } = file;
   const d = makeDoc();
-  const els = panelEls(d);
-  const byRole = { "empty-title": els.emptyTitle, "empty-hint": els.emptyHint };
+  const els = panelEls(d, list === "shopping");
+  const byRole = {
+    "empty-title": els.emptyTitle, "empty-hint": els.emptyHint,
+    "reserved-head": els.reservedHead, "reserved-title": els.reservedTitle, "reserved-items": els.reservedItems,
+  };
   const root = { querySelector: (s) => { const role = s.match(/"(.*)"/)[1]; return byRole[role] ?? els[role]; } };
-  const remote = { file: { list: "todo", items }, sha: "s0" };
+  const remote = { file, sha: "s0" };
   const messages = [];
   const client = {
     async getFile() { return { status: 200, file: structuredClone(remote.file), sha: remote.sha, etag: "e" }; },
@@ -298,9 +310,9 @@ async function panel(...items) {
   let n = 0;
   const store = createStore({ client, storage: memStorage(), now: () => "2026-12-21T10:00:00Z", newId: () => `id${++n}` });
   let redraw = () => {};
-  const controller = createController({ store, onChange: () => redraw(), lists: ["todo"] });
-  redraw = bindPanel(d, "todo", root, controller);
-  await controller.sync("todo");
+  const controller = createController({ store, onChange: () => redraw(), lists: [list] });
+  redraw = bindPanel(d, list, root, controller);
+  await controller.sync(list);
   const row = (id) => els.items.children.find((c) => c.getAttribute("data-id") === id);
   const open = (id) => { action(row(id), "deadline").click(); return editor(id); };
   const editor = (id) => {
@@ -311,8 +323,8 @@ async function panel(...items) {
     };
   };
   const type = (input, value) => { input.value = value; input.fire("input"); };
-  const settle = () => controller.sync("todo");
-  const queue = () => store.getView("todo").queue;
+  const settle = () => controller.sync(list);
+  const queue = () => store.getView(list).queue;
   return { d, els, remote, messages, controller, row, open, type, settle, queue };
 }
 
@@ -827,4 +839,300 @@ test("the controller queues nothing for an unchanged deadline", async () => {
   assert.equal(p.controller.setDeadline("todo", "a", "2026-12-30"), null);
   assert.equal(p.controller.setDeadline("todo", "b", null), null);
   assert.equal(p.queue().length, 0);
+});
+
+// ---- Reserved section -----------------------------------------------------------------------
+const shopping = (items, reserved) => ({ list: "shopping", items, reserved });
+const many = (n) => Array.from({ length: n }, (_, i) => item(`i${i}`, `item ${i}`));
+/** What the section shows: null when hidden, else its title and the names. */
+const section = (els) => (els.reserved.hidden ? null
+  : [els.reservedTitle.textContent, ...els.reservedItems.children.map((li) => byClass(li, "name")[0].textContent)]);
+/** The "put-back" or "forget" button of a reserved name. */
+const reservedButton = (els, name, act) =>
+  action(els.reservedItems.children.find((li) => byClass(li, "name")[0].textContent === name), act);
+
+test("the section shows the count and the names that are not on the list", () => {
+  const els = panelEls(doc, true);
+  render(doc, "shopping", els, { file: shopping([item("a", "Milk")], ["tea", "milk", "jam"]) });
+  assert.deepEqual(section(els), ["Reserved (2)", "tea", "jam"]);
+  assert.equal(reservedButton(els, "tea", "put-back").getAttribute("aria-label"), "Put back tea");
+  assert.equal(reservedButton(els, "tea", "forget").getAttribute("aria-label"), "Delete tea from Reserved");
+  for (const b of all(els.reservedItems).filter((n) => n.tagName === "BUTTON")) assert.equal(b.getAttribute("type"), "button");
+});
+
+test("the section also shows with an empty list, and is hidden without a visible name", () => {
+  const els = panelEls(doc, true);
+  render(doc, "shopping", els, { file: shopping([], ["milk"]) });
+  assert.deepEqual(section(els), ["Reserved (1)", "milk"]);
+  assert.equal(els.empty.hidden, false);
+  for (const file of [shopping([], []), shopping([]), shopping([], "damaged"), shopping([item("a", "MILK", true)], ["milk"])]) {
+    render(doc, "shopping", els, { file });
+    assert.equal(section(els), null);
+  }
+});
+
+test("a reserved name renders as text, never as an element", () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const els = panelEls(doc, true);
+  render(doc, "shopping", els, { file: shopping([], [evil]) });
+  assert.deepEqual(section(els), ["Reserved (1)", evil]);
+  assert.equal(all(els.reservedItems).some((n) => n.tagName === "IMG"), false);
+});
+
+test("the to-do panel has no section, even with reserved names in its file", async () => {
+  const found = findPanelElements({ querySelector: () => null });
+  assert.deepEqual([found.reserved, found.reservedHead, found.reservedTitle, found.reservedItems], [null, null, null, null]);
+  const p = await boundPanel({ list: "todo", items: [todoItem("a", "call", null)], reserved: ["milk"] });
+  assert.equal(p.els.reserved, null);
+  assert.ok(p.row("a"));
+});
+
+test("both pages have the section under the total line of Shopping only, closed at first", () => {
+  for (const path of ["../index.html", "./manual/fake.html"]) {
+    const [shop, todo] = readFileSync(new URL(path, import.meta.url), "utf8").split('id="panel-todo"');
+    assert.match(shop, /data-role="clear"[\s\S]*<details [^>]*data-role="reserved" hidden>[\s\S]*<summary [^>]*data-role="reserved-head"/, path);
+    assert.doesNotMatch(shop, /<details [^>]*\bopen\b/, path);
+    assert.doesNotMatch(todo, /reserved/, path);
+  }
+});
+
+test("Clear moves the bought names into the section", async () => {
+  const p = await boundPanel(shopping([item("a", "milk", true), item("b", "bread")], ["tea"]));
+  p.els.clear.click();
+  assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"]);
+  await p.settle();
+  assert.deepEqual(p.remote.file.reserved, ["milk", "tea"]);
+});
+
+test("a click on a reserved name puts it on top of the list and leaves the file's reserved alone", async () => {
+  const p = await boundPanel(shopping([item("b", "bread")], ["milk", "tea"]));
+  reservedButton(p.els, "milk", "put-back").click();
+  assert.deepEqual(section(p.els), ["Reserved (1)", "tea"]);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.name, i.done]), [["milk", false], ["bread", false]]);
+  assert.deepEqual(p.remote.file.reserved, ["milk", "tea"]);
+  assert.deepEqual(p.messages, ["Add milk to shopping"]);
+});
+
+test("the delete button removes the name for good, and the section is redrawn although the list is the same", async () => {
+  const p = await boundPanel(shopping([item("b", "bread")], ["milk", "tea"]));
+  const row = p.row("b");
+  reservedButton(p.els, "milk", "forget").click();
+  assert.deepEqual(section(p.els), ["Reserved (1)", "tea"]);
+  assert.equal(p.row("b"), row, "the list rows are not rebuilt");
+  await p.settle();
+  assert.deepEqual(p.remote.file.reserved, ["tea"]);
+  assert.deepEqual(p.messages, ["Remove milk from reserved"]);
+  reservedButton(p.els, "tea", "forget").click();
+  assert.equal(section(p.els), null);
+  await p.settle();
+  assert.deepEqual(p.remote.file.reserved, []);
+});
+
+test("with a full list the names cannot be put back but can be deleted; one free place is enough", async () => {
+  const p = await boundPanel(shopping(many(99), ["milk", "tea"]));
+  assert.equal(reservedButton(p.els, "milk", "put-back").disabled, true);
+  reservedButton(p.els, "milk", "put-back").click();
+  assert.equal(p.queue().length, 0);
+  assert.equal(reservedButton(p.els, "milk", "forget").disabled, false);
+  reservedButton(p.els, "milk", "forget").click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.reserved, ["tea"]);
+  p.remote.file.items.pop();
+  await p.settle();
+  assert.equal(reservedButton(p.els, "tea", "put-back").disabled, false);
+});
+
+test("the section stays open and is rebuilt only when what it shows changes", async () => {
+  const p = await boundPanel(shopping([item("b", "bread")], ["milk", "tea"]));
+  p.els.reserved.open = true;
+  const row = p.els.reservedItems.children[0];
+  p.remote.file.items.push(item("c", "eggs"));
+  await p.settle();
+  assert.ok(p.row("c"));
+  assert.equal(p.els.reservedItems.children[0], row, "kept");
+  p.remote.file.reserved.unshift("jam");
+  await p.settle();
+  assert.deepEqual(section(p.els), ["Reserved (3)", "jam", "milk", "tea"]);
+  assert.equal(p.els.reserved.open, true);
+  p.remote.file.items.push(item("d", "Tea")); // added by Claude
+  await p.settle();
+  assert.deepEqual(section(p.els), ["Reserved (2)", "jam", "milk"]);
+});
+
+test("the section follows a change while a row is being renamed", async () => {
+  const p = await boundPanel(shopping([item("b", "bread")], ["milk"]));
+  action(p.row("b"), "edit").click();
+  p.remote.file.reserved.push("tea");
+  await p.settle();
+  assert.equal(p.row("b").children[0].className, "edit-input");
+  assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"]);
+});
+
+test("a refresh during a mouse press on the section waits, so the click still counts", async () => {
+  const p = await boundPanel(shopping([], ["milk", "tea"]));
+  const button = reservedButton(p.els, "milk", "forget");
+  button.fire("mousedown");
+  p.remote.file = shopping([item("n", "eggs")], ["jam", "milk", "tea"]);
+  await p.settle();
+  assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"], "held back");
+  assert.equal(p.row("n"), undefined, "new list rows would move the section away from the mouse");
+  assert.deepEqual([p.els.empty.hidden, p.els.foot.hidden], [false, true], "and so would the empty text");
+  p.d.fire("mouseup");
+  assert.ok(all(p.els.reserved).includes(button), "still there when the browser looks for the click");
+  button.click();
+  assert.deepEqual(section(p.els), ["Reserved (2)", "jam", "tea"]);
+  assert.deepEqual([p.els.empty.hidden, p.els.foot.hidden], [true, false]);
+  await p.settle();
+  assert.deepEqual(p.remote.file.reserved, ["jam", "tea"]);
+  assert.ok(p.row("n"));
+});
+
+test("a mouse press on the section that ends without a click draws what was held back", async () => {
+  const p = await boundPanel(shopping([], ["milk"]));
+  p.els.reservedHead.fire("mousedown");
+  p.remote.file.reserved.push("tea");
+  await p.settle();
+  assert.deepEqual(section(p.els), ["Reserved (1)", "milk"]);
+  p.d.fire("mouseup");
+  await settled();
+  assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"]);
+});
+
+test("after a click the focus is on the same button of the next row, or on the header", async () => {
+  for (const act of ["put-back", "forget"]) {
+    const p = await boundPanel(shopping([], ["milk", "tea", "jam"]));
+    reservedButton(p.els, "milk", act).click();
+    assert.equal(p.d.activeElement, reservedButton(p.els, "tea", act), act);
+    await p.settle();
+    assert.equal(p.d.activeElement, reservedButton(p.els, "tea", act), `${act}: still there after the sync`);
+    reservedButton(p.els, "jam", act).click();
+    assert.equal(p.d.activeElement, p.els.reservedHead, `${act}: no next row`);
+    await p.settle();
+  }
+});
+
+test("when the put back name fills the list, the focus is on the delete button of the next row", async () => {
+  const p = await boundPanel(shopping(many(98), ["milk", "tea"]));
+  reservedButton(p.els, "milk", "put-back").click();
+  assert.equal(reservedButton(p.els, "tea", "put-back").disabled, true);
+  assert.equal(p.d.activeElement, reservedButton(p.els, "tea", "forget"));
+  await p.settle();
+});
+
+test("when the section goes, the focus is in the add box, or on the first item when the list is full", async () => {
+  const p = await boundPanel(shopping([], ["milk"]));
+  reservedButton(p.els, "milk", "forget").click();
+  assert.equal(p.d.activeElement, p.els.input);
+  await p.settle();
+  const full = await boundPanel(shopping(many(98), ["milk"]));
+  reservedButton(full.els, "milk", "put-back").click();
+  assert.equal(full.d.activeElement, full.els.items.children[0].children[0]);
+  await full.settle();
+});
+
+test("a refresh keeps the focus on the button of the same name, and never takes it from elsewhere", async () => {
+  const p = await boundPanel(shopping([], ["milk", "tea"]));
+  reservedButton(p.els, "tea", "forget").focus();
+  p.remote.file.reserved.unshift("jam");
+  await p.settle();
+  assert.equal(p.d.activeElement, reservedButton(p.els, "tea", "forget"));
+  p.els.input.focus();
+  p.remote.file.reserved.shift();
+  await p.settle();
+  assert.equal(p.d.activeElement, p.els.input);
+});
+
+test("a held Enter does not delete one name after the other", async () => {
+  const p = await boundPanel(shopping([], ["milk", "tea"]));
+  const button = reservedButton(p.els, "milk", "forget");
+  assert.equal(button.fire("keydown", { key: "Enter" }).defaultPrevented, false);
+  assert.equal(button.fire("keydown", { key: "Enter", repeat: true }).defaultPrevented, true);
+});
+
+/** The second click of a double-click; the browser reports the detail 2 for the press too. */
+const secondClick = (el) => [el.fire("mousedown", { detail: 2 }), el.fire("click", { detail: 2 }), el.fire("dblclick", { detail: 2 })];
+
+test("the second click of a double-click in the section does nothing, wherever it lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const targets = {
+    "the next name": (p) => reservedButton(p.els, "tea", "put-back"),
+    "the next delete button": (p) => reservedButton(p.els, "tea", "forget"),
+    "the header": (p) => p.els.reservedHead,
+    "Clear": (p) => p.els.clear,
+    "a delete button of the list": (p) => action(p.row("b"), "delete"),
+    "a name of the list": (p) => action(p.row("b"), "toggle"),
+  };
+  for (const act of ["put-back", "forget"]) {
+    for (const [where, target] of Object.entries(targets)) {
+      const p = await boundPanel(shopping([item("b", "bread", true)], ["milk", "tea"]));
+      reservedButton(p.els, "milk", act).click();
+      const events = secondClick(target(p)); // the page moved: this is under the mouse now
+      assert.deepEqual(events.map((e) => e.defaultPrevented), [true, true, true], `${act}, ${where}`);
+      t.mock.timers.tick(1000);
+      assert.equal(p.queue().length, 1, `${act}, ${where}`);
+      assert.equal(p.controller.snapshot("shopping").editingId, null, `${act}, ${where}`);
+      assert.equal(p.d.activeElement, reservedButton(p.els, "tea", act), `${act}, ${where}`);
+      await p.settle();
+      reservedButton(p.els, "tea", act).fire("mousedown");
+      reservedButton(p.els, "tea", act).click();
+      assert.equal(section(p.els), null, `${act}, ${where}: a separate click counts`);
+      await p.settle();
+    }
+  }
+});
+
+test("a double-click that began elsewhere does nothing in the section, but draws what was held back", async () => {
+  for (const act of ["put-back", "forget"]) {
+    const p = await boundPanel(shopping([item("m", "milk", true)], ["tea"]));
+    p.els.clear.click();
+    await p.settle();
+    const button = reservedButton(p.els, "milk", act); // Clear moved it under the mouse
+    button.fire("mousedown", { detail: 2 });
+    p.remote.file.reserved.push("eggs");
+    await p.settle();
+    assert.deepEqual(section(p.els), ["Reserved (2)", "milk", "tea"], "held back");
+    button.fire("click", { detail: 2 });
+    assert.deepEqual(p.queue(), [], act);
+    assert.deepEqual(section(p.els), ["Reserved (3)", "milk", "tea", "eggs"], act);
+    assert.equal(p.d.activeElement, reservedButton(p.els, "milk", act), act);
+  }
+});
+
+test("a double-click on the header opens the section and does not close it again", async () => {
+  const p = await boundPanel(shopping([], ["milk"]));
+  assert.equal(p.els.reservedHead.fire("click").defaultPrevented, false);
+  assert.equal(p.els.reservedHead.fire("click", { detail: 2 }).defaultPrevented, true);
+  assert.equal(p.d.activeElement, p.els.reservedHead);
+});
+
+test("the second click of a double-click on the header does nothing, wherever it lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const targets = {
+    "a delete button of the list": (p) => action(p.row("b"), "delete"),
+    "a name of the list": (p) => action(p.row("b"), "toggle"),
+    "Clear": (p) => p.els.clear,
+  };
+  for (const [where, target] of Object.entries(targets)) {
+    const p = await boundPanel(shopping([item("b", "bread", true)], ["milk"]));
+    p.els.reservedHead.click();
+    const events = secondClick(target(p)); // the section closed and the page moved
+    assert.deepEqual(events.map((e) => e.defaultPrevented), [true, true, true], where);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(p.queue(), [], where);
+    assert.equal(p.controller.snapshot("shopping").editingId, null, where);
+    assert.equal(p.d.activeElement, p.els.reservedHead, where);
+    action(p.row("b"), "delete").click();
+    assert.equal(p.queue().length, 1, `${where}: a separate click counts`);
+    await p.settle();
+  }
+});
+
+test("the keyboard works in the section: its clicks have the detail 0", async () => {
+  const p = await boundPanel(shopping([], ["milk", "tea", "jam"]));
+  assert.equal(p.els.reservedHead.fire("click", { detail: 0 }).defaultPrevented, false);
+  reservedButton(p.els, "milk", "forget").fire("click", { detail: 0 });
+  reservedButton(p.els, "tea", "put-back").fire("click", { detail: 0 });
+  assert.deepEqual(section(p.els), ["Reserved (1)", "jam"]);
+  await p.settle();
 });

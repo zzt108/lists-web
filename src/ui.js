@@ -4,7 +4,7 @@
 // Three parts: pure-ish rendering (render, buildRow, statusText), the controller (actions, sync
 // state; no DOM) and the DOM binding (event listeners; only this part needs a real browser).
 
-import { heroText, totalLine, leftCount, normalizeName, isDate, dueText, MAX_ITEMS } from "./ops.js";
+import { heroText, totalLine, leftCount, normalizeName, isDate, dueText, visibleReserved, MAX_ITEMS } from "./ops.js";
 
 export const TEXT = {
   emptyTitle: "Start your list",
@@ -169,6 +169,45 @@ export function buildRow(doc, list, item, index) {
 }
 
 /**
+ * One row of the Reserved section: the name puts it back on the list, the button at the end deletes it.
+ * Pure, like `buildRow`.
+ * @param {{ createElement(tag: string): any }} doc
+ * @param {string} name
+ * @param {boolean} full the list takes no more items, so only deleting works
+ */
+function buildReservedRow(doc, name, full) {
+  const li = doc.createElement("li");
+  li.className = "row";
+  li.setAttribute("data-name", name);
+
+  const back = doc.createElement("button");
+  back.className = "row-main put-back";
+  back.setAttribute("type", "button");
+  back.setAttribute("data-action", "put-back");
+  back.setAttribute("aria-label", `Put back ${name}`);
+  back.disabled = full;
+  const plus = doc.createElement("span");
+  plus.className = "plus";
+  plus.textContent = "+";
+  const text = doc.createElement("span");
+  text.className = "name";
+  text.textContent = name;
+  back.appendChild(plus);
+  back.appendChild(text);
+
+  const del = doc.createElement("button");
+  del.className = "icon-btn";
+  del.setAttribute("type", "button");
+  del.setAttribute("data-action", "forget");
+  del.setAttribute("aria-label", `Delete ${name} from Reserved`);
+  del.textContent = "\u00D7";
+
+  li.appendChild(back);
+  li.appendChild(del);
+  return li;
+}
+
+/**
  * @typedef {Object} PanelEls
  * @property {any} hero
  * @property {any} input
@@ -181,17 +220,21 @@ export function buildRow(doc, list, item, index) {
  * @property {any} foot
  * @property {any} total
  * @property {any} clear
+ * @property {any} reserved the Reserved section; it and its parts are null on To-do
+ * @property {any} reservedHead
+ * @property {any} reservedTitle
+ * @property {any} reservedItems
  */
 
 /**
  * Draw one panel from a store view. While a row is being edited (name or deadline) the item list
  * is left alone, so a background refresh cannot throw away what the user is typing. `keepRows`
- * leaves it alone too.
+ * leaves it alone too, and `keepReserved` the Reserved section.
  * @param {{ createElement(tag: string): any, createElementNS(ns: string, tag: string): any }} doc
  * @param {string} list
  * @param {PanelEls} els
  * @param {{ file: import("./ops.js").ListFile }} view
- * @param {{ status?: string, editingId?: string|null, keepRows?: boolean }} [opts]
+ * @param {{ status?: string, editingId?: string|null, keepRows?: boolean, keepReserved?: boolean }} [opts]
  */
 export function render(doc, list, els, view, opts = {}) {
   const file = view.file;
@@ -211,15 +254,21 @@ export function render(doc, list, els, view, opts = {}) {
 
   if (!opts.editingId && !opts.keepRows) {
     els.items.replaceChildren(...items.map((item, i) => buildRow(doc, list, item, i)));
+    // With the rows, because these two also move what is below them.
+    els.empty.hidden = items.length > 0;
+    els.foot.hidden = items.length === 0;
+  }
+  if (els.reserved && !opts.keepReserved) {
+    const names = visibleReserved(file);
+    els.reserved.hidden = names.length === 0;
+    els.reservedTitle.textContent = `Reserved (${names.length})`;
+    els.reservedItems.replaceChildren(...names.map((name) => buildReservedRow(doc, name, full)));
   }
 
-  els.empty.hidden = items.length > 0;
   els.emptyTitle.textContent = TEXT.emptyTitle;
   els.emptyHint.textContent = TEXT.emptyHint;
 
-  const total = totalLine(list, file);
-  els.foot.hidden = total === null;
-  els.total.textContent = total ?? "";
+  els.total.textContent = totalLine(list, file) ?? "";
   els.clear.hidden = !anyDone;
   const doneCount = items.filter((i) => i.done).length;
   els.clear.setAttribute("aria-label", `Clear ${doneCount} ${doneWord(list)}`);
@@ -329,6 +378,8 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
     toggle: (list, id, done) => act(list, { type: "toggle", id, done }),
     remove: (/** @type {string} */ list, /** @type {string} */ id) => act(list, { type: "delete", id }),
     clear: (/** @type {string} */ list) => act(list, { type: "clear" }),
+    /** Delete a name from Reserved. Putting one back is a normal `add`. */
+    forget: (/** @type {string} */ list, /** @type {string} */ name) => act(list, { type: "forget", name }),
     /**
      * Rename; an empty or unchanged name just leaves edit mode.
      * @param {string} list
@@ -391,6 +442,8 @@ export function findPanelElements(root) {
     hero: q("hero"), input: q("input"), add: q("add"), status: q("status"), items: q("items"),
     empty: q("empty"), emptyTitle: q("empty-title"), emptyHint: q("empty-hint"),
     foot: q("foot"), total: q("total"), clear: q("clear"),
+    reserved: q("reserved"), reservedHead: q("reserved-head"),
+    reservedTitle: q("reserved-title"), reservedItems: q("reserved-items"),
   };
 }
 
@@ -415,9 +468,36 @@ export function bindPanel(doc, list, root, controller) {
     /** @type {any} */ (button ?? els.input).focus();
   };
 
+  /** Where the focus is in the Reserved section (index -1: the header); null when it is elsewhere. */
+  const reservedFocus = () => {
+    const active = /** @type {any} */ (doc.activeElement);
+    if (!els.reserved || !active) return null;
+    if (active === els.reservedHead) return { index: -1, name: null, action: null };
+    const li = active.closest?.("li");
+    const index = Array.from(els.reservedItems.children).indexOf(li);
+    if (index < 0) return null;
+    return { index, name: li.getAttribute("data-name"), action: active.getAttribute("data-action") };
+  };
+
+  /**
+   * Focus the same name again, else the row that took its place, else the header. Without a section it
+   * is the add box, or the first item when a full list disables that.
+   * @param {{ index: number, name: string|null, action: string|null }} was
+   */
+  const focusReserved = ({ index, name, action }) => {
+    const rows = /** @type {any[]} */ (Array.from(els.reservedItems.children));
+    const row = rows.find((li) => li.getAttribute("data-name") === name) ?? rows[index];
+    const usable = /** @type {any[]} */ (Array.from(row?.children ?? [])).filter((b) => !b.disabled);
+    const button = usable.find((b) => b.getAttribute("data-action") === action) ?? usable[0];
+    const outside = els.input.disabled ? els.items.children[0].children[0] : els.input;
+    (button ?? (els.reserved.hidden ? outside : els.reservedHead)).focus();
+  };
+
   /** The items the rows were last built from; null when a row holds an editor. @type {string|null} */
   let drawn = null;
-  /** The mouse button is down on the list: new rows now would swallow the click. */
+  /** The same for the Reserved section: it can change while the items stay the same. @type {string|null} */
+  let drawnReserved = null;
+  /** The mouse button is down on the list or on Reserved: new rows now would swallow the click. */
   let pressed = false;
   let stale = false;
   /** @type {any} */
@@ -433,19 +513,20 @@ export function bindPanel(doc, list, root, controller) {
   const redraw = () => {
     const { view, status, editingId } = controller.snapshot(list);
     const items = JSON.stringify(view.file.items);
-    if (editingId || pressed || items === drawn) {
-      stale = !editingId && items !== drawn;
-      render(doc, list, els, view, { status, editingId, keepRows: true });
-      return;
-    }
-    stale = false;
-    drawn = items;
+    const reserved = JSON.stringify([visibleReserved(view.file), view.file.items.length >= MAX_ITEMS]);
+    const keepRows = editingId !== null || pressed || items === drawn;
+    const keepReserved = pressed || reserved === drawnReserved;
+    stale = pressed && ((editingId === null && items !== drawn) || reserved !== drawnReserved);
+    if (!keepRows) drawn = items;
+    if (!keepReserved) drawnReserved = reserved;
     // A redraw replaces the rows: keep a keyboard user on the calendar button they were on.
     const active = /** @type {any} */ (doc.activeElement);
-    const kept = active?.getAttribute?.("data-action") === "deadline" ? active.closest("li") : null;
+    const kept = !keepRows && active?.getAttribute?.("data-action") === "deadline" ? active.closest("li") : null;
     const keptId = kept && rowOf(kept.getAttribute("data-id")) === kept ? kept.getAttribute("data-id") : null;
-    render(doc, list, els, view, { status });
+    const keptReserved = keepReserved ? null : reservedFocus();
+    render(doc, list, els, view, { status, editingId, keepRows, keepReserved });
     if (keptId) focusCalendar(keptId);
+    if (keptReserved) focusReserved(keptReserved);
   };
 
   const submit = () => {
@@ -612,14 +693,47 @@ export function bindPanel(doc, list, root, controller) {
       pending.set(id, { timer, done });
     }
   });
+  // A click in Reserved, also on its header, moves the page. So the second click of a double-click hits
+  // something else: another name, the header, or even Clear or a delete button of the list. It does nothing.
+  let moved = false;
+  for (const type of els.reserved ? ["mousedown", "click", "dblclick"] : []) {
+    doc.addEventListener(type, (/** @type {any} */ e) => {
+      if (e.detail < 2) moved = false;
+      if (!moved) return;
+      e.preventDefault(); // on mousedown it also keeps the focus where the redraw put it
+      e.stopPropagation();
+    }, true);
+  }
+  els.reserved?.addEventListener("click", (/** @type {MouseEvent} */ e) => {
+    const btn = /** @type {any} */ (e.target).closest("[data-action]");
+    const name = btn?.closest("li")?.getAttribute("data-name");
+    if (e.detail > 1) { // second click of a double-click that began on the header or outside the section
+      e.preventDefault(); // the header does not open or close again
+      (btn ?? els.reservedHead).focus();
+      release();
+      return;
+    }
+    moved = true;
+    (btn ?? els.reservedHead).focus(); // not every browser does this on a click; the redraw moves the focus on from here
+    if (!name) return; // the header: the browser opens and closes the section
+    release();
+    if (btn.getAttribute("data-action") === "forget") controller.forget(list, name);
+    else controller.add(list, name);
+  });
+  // A held Enter would go on with the next name, because the focus moves there.
+  els.reserved?.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter" && e.repeat) e.preventDefault();
+  });
   // New rows between press and release would swallow the click, whether a sync or a rename closing on
   // blur draws them. So they wait for the click, which comes right after mouseup.
-  els.items.addEventListener("mousedown", (/** @type {MouseEvent} */ e) => {
+  const press = (/** @type {MouseEvent} */ e) => {
     if (e.button !== 0) return;
     pressed = true;
     clearTimeout(releaseTimer);
     releaseTimer = setTimeout(release, MAX_PRESS_MS);
-  });
+  };
+  els.items.addEventListener("mousedown", press);
+  els.reserved?.addEventListener("mousedown", press);
   doc.addEventListener("mouseup", () => {
     if (!pressed) return;
     clearTimeout(releaseTimer);
