@@ -449,6 +449,7 @@ export function bindPanel(doc, list, root, controller) {
   };
 
   const submit = () => {
+    runWaitingToggles(); // first, so that a name ticked a moment ago is unticked and not refused
     if (controller.add(list, els.input.value) !== null) els.input.value = "";
   };
   els.add.addEventListener("click", submit);
@@ -462,6 +463,12 @@ export function bindPanel(doc, list, root, controller) {
     runWaitingToggles(); // first, so that Clear also takes the rows ticked a moment ago
     controller.clear(list);
   });
+
+  // The timers end with the page; the queue is stored at once and sent on the next visit.
+  doc.addEventListener("visibilitychange", () => {
+    if (doc.visibilityState === "hidden") runWaitingToggles();
+  });
+  doc.defaultView?.addEventListener("pagehide", runWaitingToggles);
 
   /** Run the delayed toggles now: a late one would close an editor opened meanwhile, or miss a Clear. */
   function runWaitingToggles() {

@@ -37,4 +37,4 @@ with two `---` lines). Served by any other server, the page shows `Version dev`.
 
 ## Known limits
 
-Two tabs share one queue in `localStorage`. A `navigator.locks` lock per list stops the same operations being replayed twice; where the browser has no `navigator.locks`, a duplicate replay is harmless: an `add` finds its own item already there, and a tick asks for a state ("done" or "not done"), so repeating it changes nothing.
+Two tabs share one queue in `localStorage`. A `navigator.locks` lock per list stops the same operations being replayed twice; where the browser has no `navigator.locks`, a repeated tick is harmless, because it asks for a state ("done" or "not done"), and so is a repeated `add` of a new item, which finds that item already there. But a change made in one tab while the other one is syncing can be lost, and a repeated `add` of a bought item can be refused with "Already on the list".

@@ -627,6 +627,51 @@ test("Clear within the double-click delay sends the waiting ticks first and clea
   assert.equal(p.queue().length, 0);
 });
 
+test("Clear within the double-click delay keeps a row that was unticked a moment ago", async (t) => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, { ...todoItem("b", "pay", null), done: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.els.clear.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.id, i.done]), [["a", false]]);
+});
+
+test("Add within the double-click delay sends the waiting ticks first, so the same name is unticked and not refused", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.els.input.value = "call";
+  p.els.add.click();
+  assert.equal(p.controller.snapshot("todo").status, "");
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.id, i.done]), [["a", false]]);
+});
+
+for (const [name, leave] of [
+  ["leaving the page", (d) => d.defaultView.fire("pagehide")],
+  ["hiding the page", (d) => { d.visibilityState = "hidden"; d.fire("visibilitychange"); }],
+]) {
+  test(`${name} within the double-click delay queues the waiting tick once`, async (t) => {
+    const p = await panel(todoItem("a", "call", null));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    action(p.row("a"), "toggle").click();
+    leave(p.d);
+    const tick = [{ type: "toggle", id: "a", done: true }];
+    assert.deepEqual(p.queue(), tick, "at once: no timer runs after the page is gone");
+    t.mock.timers.tick(CLICK_DELAY_MS * 2);
+    assert.deepEqual(p.queue(), tick);
+  });
+}
+
+test("showing the page again does not cut the double-click delay short", async (t) => {
+  const p = await panel(todoItem("a", "call", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.d.fire("visibilitychange");
+  assert.equal(p.queue().length, 0);
+});
+
 test("a double-click renames and does not tick", async (t) => {
   const p = await panel(todoItem("a", "call", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });

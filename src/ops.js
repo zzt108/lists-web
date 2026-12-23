@@ -125,8 +125,9 @@ export function applyOp(file, op, ctx) {
     case "toggle": {
       const cur = file.items.find((i) => i.id === op.id);
       if (!cur) return same;
-      const done = op.done ?? !cur.done;
-      if (done === cur.done) return same;
+      const was = cur.done === true; // a missing field is "not done", as in the app
+      const done = op.done ?? !was;
+      if (done === was) return same;
       return {
         file: mapItem(file, op.id, (i) => ({ ...i, done, doneAt: done ? ctx.now() : null })),
         refused: null,

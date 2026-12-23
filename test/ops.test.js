@@ -113,6 +113,13 @@ test("toggle to the state the item already has changes nothing, doneAt keeps its
   }
 });
 
+test("an item without a done field counts as not done, as in the app", () => {
+  const { done: _done, ...noDone } = item("a", "milk");
+  const f = shop(noDone);
+  assert.equal(applyOp(f, { type: "toggle", id: "a", done: false }, ctx).file, f);
+  assert.equal(applyOp(f, { type: "toggle", id: "a", done: true }, ctx).file.items[0].done, true);
+});
+
 test("toggle queued by the older version (no wanted state) flips", () => {
   const f = shop(item("a", "milk"));
   const on = applyOp(f, { type: "toggle", id: "a" }, ctx).file;

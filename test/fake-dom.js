@@ -54,9 +54,13 @@ export class FakeEl {
   getAttribute(k) { return this.attrs[k] ?? null; }
 }
 export function makeDoc() {
-  const d = { activeElement: null, listeners: {} };
-  d.addEventListener = (type, fn) => { (d.listeners[type] ??= []).push(fn); };
-  d.fire = (type) => { for (const fn of d.listeners[type] ?? []) fn({ type }); };
+  const target = () => {
+    const t = { listeners: {} };
+    t.addEventListener = (type, fn) => { (t.listeners[type] ??= []).push(fn); };
+    t.fire = (type) => { for (const fn of t.listeners[type] ?? []) fn({ type }); };
+    return t;
+  };
+  const d = Object.assign(target(), { activeElement: null, visibilityState: "visible", defaultView: target() });
   d.createElement = (t) => Object.assign(new FakeEl(t), { ownerDoc: d });
   d.createElementNS = (_ns, t) => d.createElement(t);
   return d;
