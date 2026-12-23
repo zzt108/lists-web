@@ -15,14 +15,17 @@
  * @typedef {Object} ListFile
  * @property {string} list "shopping" or "todo"
  * @property {Item[]} items
+ * @property {unknown} [reserved] shopping only: names bought before, last cleared first; read it with `reservedNames`
  *
  * @typedef {{type:"add", id:string, name:string}
  *   | {type:"toggle", id:string, done?:boolean}
  *   | {type:"rename", id:string, name:string}
  *   | {type:"delete", id:string}
  *   | {type:"clear"}
+ *   | {type:"forget", name:string}
  *   | {type:"deadline", id:string, deadline:string|null}} Op
  *   `done` of a toggle is the wanted state; it is missing only in a queue of the older version, then the toggle flips.
+ *   `forget` is for shopping only: it removes the name from `reserved`, not from the list.
  *
  * @typedef {Object} Ctx
  * @property {() => string} now UTC ISO string without milliseconds
@@ -33,6 +36,7 @@
  */
 
 export const MAX_ITEMS = 99;
+export const MAX_RESERVED = 99;
 export const MAX_NAME = 500;
 export const REFUSED_DUPLICATE = "Already on the list";
 export const REFUSED_FULL = "List full";
@@ -91,6 +95,41 @@ export function isDuplicate(items, name) {
 }
 
 /**
+ * Cleaned like an added name; unreadable ones are skipped and the first of equal names is kept.
+ * @param {unknown[]} names
+ * @returns {string[]}
+ */
+function distinctNames(names) {
+  /** @type {Map<string, string>} */
+  const byKey = new Map();
+  for (const entry of names) {
+    const name = normalizeName(entry);
+    if (name !== null && !byKey.has(key(name))) byKey.set(key(name), name);
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * The readable names in the file's `reserved`, last cleared first. A missing or damaged one reads as empty.
+ * @param {ListFile} file
+ * @returns {string[]}
+ */
+export function reservedNames(file) {
+  return Array.isArray(file.reserved) ? distinctNames(file.reserved) : [];
+}
+
+/**
+ * What the Reserved section shows: the reserved names that are not on the list.
+ * @param {ListFile} file
+ * @returns {string[]}
+ */
+export function visibleReserved(file) {
+  // An item without a readable name must not block the section.
+  const onList = new Set(file.items.filter((i) => typeof i.name === "string").map((i) => key(i.name)));
+  return reservedNames(file).filter((name) => !onList.has(key(name)));
+}
+
+/**
  * @param {ListFile} file
  * @param {Op} op
  * @param {Ctx} ctx
@@ -143,8 +182,17 @@ export function applyOp(file, op, ctx) {
       return { file: { ...file, items: file.items.filter((i) => i.id !== op.id) }, refused: null };
     }
     case "clear": {
-      if (!file.items.some((i) => i.done)) return same;
-      return { file: { ...file, items: file.items.filter((i) => !i.done) }, refused: null };
+      const done = file.items.filter((i) => i.done);
+      if (done.length === 0) return same;
+      const left = { ...file, items: file.items.filter((i) => !i.done) };
+      return { file: file.list === "todo" ? left : reserve(left, done.map((i) => i.name)), refused: null };
+    }
+    case "forget": {
+      const name = normalizeName(op.name);
+      if (file.list === "todo" || name === null) return same;
+      const names = reservedNames(file);
+      const reserved = names.filter((n) => key(n) !== key(name));
+      return reserved.length === names.length ? same : { file: { ...file, reserved }, refused: null };
     }
     case "deadline": {
       const cur = file.items.find((i) => i.id === op.id);
@@ -167,6 +215,18 @@ export function applyOp(file, op, ctx) {
  */
 function mapItem(file, id, fn) {
   return { ...file, items: file.items.map((i) => (i.id === id ? fn(i) : i)) };
+}
+
+/**
+ * Puts the names in front, so an equal name already there is replaced; without a readable name the file stays as it is.
+ * @param {ListFile} file
+ * @param {unknown[]} names
+ * @returns {ListFile}
+ */
+function reserve(file, names) {
+  const added = distinctNames(names);
+  if (added.length === 0) return file;
+  return { ...file, reserved: distinctNames([...added, ...reservedNames(file)]).slice(0, MAX_RESERVED) };
 }
 
 /**

@@ -217,6 +217,23 @@ button:disabled { cursor: not-allowed; }
   font-size: var(--fs-small); font-weight: 500;
 }
 
+/* Reserved: the names line up behind the + as the title does behind the chevron */
+.reserved-head {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 48px; padding: 0 16px;
+  list-style: none; cursor: pointer;
+  color: var(--soft-paper); font-weight: 600;
+}
+.reserved-head::-webkit-details-marker { display: none; }
+.reserved .items { padding-top: 0; }
+.chevron { flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.reserved[open] .chevron { transform: rotate(90deg); }
+.put-back { justify-content: flex-start; }
+.put-back:disabled { color: var(--soft-paper); }
+.plus { flex: none; width: 20px; font-size: var(--fs-title); line-height: 1; text-align: center; }
+/* wider than in the list, but centred under the buttons there */
+.reserved .icon-btn { min-width: 48px; min-height: 48px; margin-right: -6px; outline-offset: -3px; }
+
 /* Torn foot: teeth about 8 wide and 7 deep, hanging below the receipt */
 .zigzag {
   height: 7px;

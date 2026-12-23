@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   normalizeName, isDuplicate, applyOp, replay,
   leftCount, heroText, totalLine, serialize, parse, isDate, dueText,
+  reservedNames, visibleReserved,
 } from "../src/ops.js";
 
 const ctx = { now: () => "2026-12-21T08:00:00Z" };
@@ -264,4 +265,169 @@ test("isDate: shape and round trip", () => {
 test("dueText: a real date shows, anything else does not", () => {
   assert.equal(dueText("2026-12-30"), "Due 2026-12-30");
   for (const stored of [null, undefined, "next friday", "2026-02-30"]) assert.equal(dueText(stored), null);
+});
+
+// ---- reserved
+const withReserved = (file, reserved) => ({ ...file, reserved });
+const clear = (file) => applyOp(file, { type: "clear" }, ctx).file;
+const forget = (file, name) => applyOp(file, { type: "forget", name }, ctx).file;
+const itemNames = (file) => file.items.map((i) => i.name);
+
+test("clear on shopping moves the bought names to reserved, the others stay", () => {
+  const f = shop(item("a", "milk", true), item("b", "bread"));
+  assert.deepEqual(clear(f), { list: "shopping", items: [item("b", "bread")], reserved: ["milk"] });
+  assert.equal("reserved" in f, false, "input not mutated");
+});
+
+test("clear: a name already reserved in another spelling is replaced", () => {
+  assert.deepEqual(clear(withReserved(shop(item("a", "Milk", true)), ["milk"])).reserved, ["Milk"]);
+});
+
+test("clear on to-do deletes the done items and leaves a reserved field alone", () => {
+  const f = todo(item("a", "tax return", true), item("b", "call mum"));
+  assert.deepEqual(clear(f), todo(item("b", "call mum")));
+  assert.deepEqual(clear(withReserved(f, ["tea"])), withReserved(todo(item("b", "call mum")), ["tea"]));
+});
+
+test("clear puts the names in front of reserved in list order", () => {
+  const f = withReserved(shop(item("a", "milk", true), item("b", "eggs", true)), ["tea"]);
+  assert.deepEqual(clear(f).reserved, ["milk", "eggs", "tea"]);
+});
+
+test("clear keeps the first of two equal names", () => {
+  const f = shop(item("a", "Milk", true), item("b", "eggs", true), item("c", "milk", true));
+  assert.deepEqual(clear(f).reserved, ["Milk", "eggs"]);
+});
+
+test("clear replaces a damaged reserved with the readable names", () => {
+  const f = shop(item("a", "milk", true));
+  assert.deepEqual(clear(withReserved(f, "tea")).reserved, ["milk"]);
+  assert.deepEqual(clear(withReserved(f, [7, " tea ", "TEA", ""])).reserved, ["milk", "tea"]);
+});
+
+test("clear without a name to store adds no key and leaves even a damaged reserved as it is", () => {
+  const nothingDone = shop(item("a", "milk"));
+  assert.equal(clear(nothingDone), nothingDone);
+  const blank = shop(item("a", "  ", true));
+  assert.deepEqual(clear(blank), shop());
+  for (const damaged of ["tea", [7, " tea ", "TEA"]]) {
+    assert.deepEqual(clear(withReserved(blank, damaged)), withReserved(shop(), damaged));
+  }
+});
+
+test("clear keeps the unknown fields of the file and of the items left", () => {
+  const eggs = item("b", "eggs", false, { shop: "corner" });
+  const f = { ...shop(item("a", "milk", true), eggs), note: "keep me" };
+  assert.deepEqual(clear(f), { list: "shopping", items: [eggs], note: "keep me", reserved: ["milk"] });
+});
+
+test("a file whose list is not todo counts as shopping", () => {
+  const f = clear({ items: [item("a", "milk", true)] });
+  assert.deepEqual(f, { items: [], reserved: ["milk"] });
+  assert.deepEqual(forget(f, "milk"), { items: [], reserved: [] });
+});
+
+test("reserved keeps the 99 names cleared last; a longer one is cut only when Clear writes", () => {
+  const full = Array.from({ length: 99 }, (_, i) => `name ${i + 1}`);
+  const cleared = clear(withReserved(shop(item("a", "milk", true)), full)).reserved;
+  assert.deepEqual(cleared, ["milk", ...full.slice(0, 98)]);
+  const longer = withReserved(shop(), [...full, "name 100", "name 101"]);
+  assert.equal(reservedNames(longer).length, 101);
+  assert.equal(forget(longer, "name 1").reserved.length, 100);
+});
+
+test("reservedNames: a missing or damaged reserved reads as empty", () => {
+  assert.deepEqual(reservedNames(shop(item("a", "milk"))), []);
+  for (const raw of [null, "tea", 7, { tea: 1 }, []]) {
+    assert.deepEqual(reservedNames(withReserved(shop(), raw)), [], JSON.stringify(raw));
+  }
+});
+
+test("reservedNames: unreadable entries are skipped, too long and repeated ones are cut and shown once", () => {
+  const mixed = ["tea", 7, null, true, { name: "x" }, ["y"], "", "  ", " jam "];
+  assert.deepEqual(reservedNames(withReserved(shop(), mixed)), ["tea", "jam"]);
+  const long = ["Tea", "a".repeat(501), "jam", "tea ", "a".repeat(500)];
+  assert.deepEqual(reservedNames(withReserved(shop(), long)), ["Tea", "a".repeat(500), "jam"]);
+});
+
+test("visibleReserved: a name on the list, bought or not, is hidden and shows again once it is removed", () => {
+  const f = withReserved(shop(item("a", "MILK"), item("b", "Jam", true)), ["milk", "tea", "jam"]);
+  assert.deepEqual(visibleReserved(f), ["tea"]);
+  assert.deepEqual(visibleReserved(applyOp(f, { type: "delete", id: "a" }, ctx).file), ["milk", "tea"]);
+  const added = applyOp(withReserved(shop(), ["milk"]), { type: "add", id: "n", name: "Milk" }, ctx).file;
+  assert.deepEqual(visibleReserved(added), []);
+  assert.deepEqual(visibleReserved(applyOp(added, { type: "rename", id: "n", name: "oat milk" }, ctx).file), ["milk"]);
+});
+
+test("visibleReserved: an item without a readable name does not block the section", () => {
+  assert.deepEqual(visibleReserved(withReserved(shop({ id: "a" }, item("b", 7)), ["milk"])), ["milk"]);
+});
+
+test("putting back is a normal add: on top, not bought, and reserved no longer shows it", () => {
+  const f = withReserved(shop(item("b", "bread")), ["milk"]);
+  const { file } = applyOp(f, { type: "add", id: "n", name: "milk" }, ctx);
+  assert.deepEqual(file.items.map((i) => [i.name, i.done]), [["milk", false], ["bread", false]]);
+  assert.deepEqual(visibleReserved(file), []);
+});
+
+test("putting back a name that was bought meanwhile unticks it, without a second row", () => {
+  const f = withReserved(shop(item("a", "milk", true), item("b", "bread")), ["milk"]);
+  const { file } = applyOp(f, { type: "add", id: "n", name: "milk" }, ctx);
+  assert.deepEqual(file.items.map((i) => [i.name, i.done]), [["milk", false], ["bread", false]]);
+});
+
+test("putting back a name deleted from reserved meanwhile puts it on the list", () => {
+  const { file } = replay(withReserved(shop(item("b", "bread")), []), [{ type: "add", id: "n", name: "milk" }], ctx);
+  assert.deepEqual(itemNames(file), ["milk", "bread"]);
+});
+
+test("putting back on a full list is refused and the name stays reserved", () => {
+  const f = withReserved(many(99), ["milk"]);
+  const r = applyOp(f, { type: "add", id: "n", name: "milk" }, ctx);
+  assert.equal(r.refused, "List full");
+  assert.deepEqual(visibleReserved(r.file), ["milk"]);
+});
+
+test("add never touches reserved, not even a damaged one", () => {
+  const stored = ["Milk", 7, " tea ", "TEA"];
+  for (const f of [shop(item("a", "eggs")), shop(item("a", "milk", true))]) { // a new item, and a bought one that is unticked
+    const add = (file) => applyOp(file, { type: "add", id: "n1", name: "milk" }, ctx).file;
+    const file = withReserved(f, stored);
+    assert.notEqual(add(file), file);
+    assert.deepEqual(add(file).reserved, ["Milk", 7, " tea ", "TEA"]);
+    assert.equal("reserved" in add(f), false);
+  }
+});
+
+test("forget removes the name for good, in any spelling, and leaves the list alone", () => {
+  const f = withReserved(shop(item("a", "eggs")), ["tea", "Milk", "jam"]);
+  assert.deepEqual(forget(f, " MILK "), withReserved(shop(item("a", "eggs")), ["tea", "jam"]));
+  assert.deepEqual(f.reserved, ["tea", "Milk", "jam"], "input not mutated");
+});
+
+test("forget of the last name leaves an empty reserved", () => {
+  assert.deepEqual(forget(withReserved(shop(), ["milk"]), "milk").reserved, []);
+});
+
+test("forget of a name that is not reserved, or of no name, changes nothing", () => {
+  const f = shop(item("a", "milk"));
+  for (const file of [f, withReserved(f, ["tea"]), withReserved(f, "tea"), withReserved(f, [7, " tea "])]) {
+    for (const name of ["milk", "  ", undefined]) assert.equal(forget(file, name), file);
+  }
+});
+
+test("forget on to-do changes nothing", () => {
+  const f = withReserved(todo(item("a", "call mum")), ["milk"]);
+  assert.equal(forget(f, "milk"), f);
+});
+
+test("forget finds a name that was cut and writes only the readable names", () => {
+  const f = withReserved(shop(), ["a".repeat(501), 7, " tea ", "TEA"]);
+  assert.deepEqual(forget(f, reservedNames(f)[0]).reserved, ["tea"]);
+});
+
+test("the saved text after Clear and forget: reserved comes last, as in the app", () => {
+  const cleared = clear(shop(item("a", "milk", true), item("b", "tea", true)));
+  assert.equal(serialize(cleared), '{\n  "list": "shopping",\n  "items": [],\n  "reserved": [\n    "milk",\n    "tea"\n  ]\n}\n');
+  assert.equal(serialize(forget(forget(cleared, "milk"), "tea")), '{\n  "list": "shopping",\n  "items": [],\n  "reserved": []\n}\n');
 });

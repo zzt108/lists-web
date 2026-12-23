@@ -48,7 +48,7 @@ export class FakeEl {
     }
     return null;
   }
-  focus() { if (this.ownerDoc) this.ownerDoc.activeElement = this; }
+  focus() { if (this.ownerDoc && !this.disabled) this.ownerDoc.activeElement = this; }
   select() {}
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
