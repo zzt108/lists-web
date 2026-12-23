@@ -46,7 +46,7 @@ const placeholderFor = (list) => (list === "todo" ? "Add a to-do" : "Add an item
  * @param {string} list
  * @param {number} n
  */
-const clearLabel = (list, n) => (list === "todo" ? `Clear ${n} done` : `Move ${n} bought to Reserved`);
+const clearLabel = (list, n) => (list === "todo" ? `Clear ${n} done` : `Put away ${n} bought to Reserved`);
 
 /**
  * @param {number} n
@@ -676,6 +676,10 @@ export function bindPanel(doc, list, root, controller) {
     input.focus();
   }
 
+  // The row of the last first click. A slow double-click can have its second click on the next row,
+  // because the ticked one has moved to the end by then.
+  /** @type {string | null} */
+  let clickedId = null;
   els.items.addEventListener("click", (/** @type {MouseEvent} */ e) => {
     const target = /** @type {Element} */ (e.target);
     const btn = target.closest("[data-action]");
@@ -683,6 +687,7 @@ export function bindPanel(doc, list, root, controller) {
     if (!btn || !li) return;
     const id = li.getAttribute("data-id");
     if (!id) return;
+    if (!(e.detail > 1)) clickedId = id;
     release(); // the rows held back during the press, before an editor opens in one of them
     const action = btn.getAttribute("data-action");
     if (action === "delete") controller.remove(list, id);
@@ -752,7 +757,7 @@ export function bindPanel(doc, list, root, controller) {
     const li = target.closest("li");
     if (!li || !target.closest('[data-action="toggle"]')) return;
     const id = li.getAttribute("data-id");
-    if (!id) return;
+    if (!id || id !== clickedId) return;
     clearTimeout(pending.get(id)?.timer);
     pending.delete(id);
     startEdit(id);

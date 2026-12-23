@@ -48,7 +48,7 @@ test("hero and button: some bought, all bought, to-do wording; no counter", () =
   assert.equal(els.hero.className, "hero");
   assert.equal(els.total.textContent, "");
   assert.equal(els.clear.hidden, false);
-  assert.equal(els.clear.getAttribute("aria-label"), "Move 1 bought to Reserved");
+  assert.equal(els.clear.getAttribute("aria-label"), "Put away 1 bought to Reserved");
 
   render(doc, "shopping", els, view([item("a", "milk", true)]));
   assert.equal(els.hero.className, "hero all-done");
@@ -733,6 +733,26 @@ test("a double-click renames and does not tick", async (t) => {
   assert.equal(input.value, "call");
   assert.equal(p.d.activeElement, input);
   assert.equal(p.queue().length, 0);
+});
+
+test("the second click of a slow double-click does nothing to the row that slid under the mouse", async (t) => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").fire("click", { detail: 1 });
+  t.mock.timers.tick(CLICK_DELAY_MS);
+  assert.equal(p.row("a").className, "row done", "ticked and moved to the end");
+  const next = action(p.row("b"), "toggle");
+  next.fire("click", { detail: 2 });
+  next.fire("dblclick", { detail: 2 });
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  assert.notEqual(p.row("b").children[0].className, "edit-input");
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => [i.id, i.done]), [["a", true], ["b", false]]);
+  const again = action(p.row("b"), "toggle");
+  again.fire("click", { detail: 1 });
+  again.fire("click", { detail: 2 });
+  again.fire("dblclick", { detail: 2 });
+  assert.equal(p.row("b").children[0].className, "edit-input", "a new double-click renames it");
 });
 
 test("an editor opened within the double-click delay runs the waiting ticks first and stays open", async (t) => {
