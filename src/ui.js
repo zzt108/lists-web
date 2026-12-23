@@ -19,6 +19,7 @@ export const TEXT = {
   full: "List full",
   save: "Save",
   noDeadline: "No deadline",
+  noName: "no name",
   cancel: "Cancel",
 };
 
@@ -118,7 +119,7 @@ export function buildRow(doc, list, item, index) {
   const state = item.done ? (list === "todo" ? "Done" : "Bought") : list === "todo" ? "Not done" : "Not bought";
   const due = list === "todo" ? dueText(item.deadline) : null;
   const dueLabel = due === null ? "" : `, ${due.charAt(0).toLowerCase()}${due.slice(1)}`;
-  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name}${dueLabel}`);
+  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name ?? TEXT.noName}${dueLabel}`);
   const name = doc.createElement("span");
   name.className = "name";
   name.textContent = item.name;
@@ -589,7 +590,7 @@ export function bindPanel(doc, list, root, controller) {
     input.type = "text";
     input.className = "edit-input";
     input.maxLength = 500;
-    input.value = item.name;
+    input.value = item.name ?? "";
     input.setAttribute("aria-label", "Rename item");
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.isComposing) {
@@ -623,7 +624,7 @@ export function bindPanel(doc, list, root, controller) {
     input.max = MAX_DATE;
     const stored = item.deadline;
     input.value = typeof stored === "string" && isPickable(stored) ? stored : "";
-    input.setAttribute("aria-label", `Deadline, item ${n}: ${item.name}`);
+    input.setAttribute("aria-label", `Deadline, item ${n}: ${item.name ?? TEXT.noName}`);
 
     const button = (/** @type {string} */ text, /** @type {() => void} */ onClick) => {
       const b = doc.createElement("button");
@@ -690,8 +691,10 @@ export function bindPanel(doc, list, root, controller) {
     if (!(e.detail > 1)) clickedId = id;
     release(); // the rows held back during the press, before an editor opens in one of them
     const action = btn.getAttribute("data-action");
-    if (action === "delete") controller.remove(list, id);
-    else if (action === "edit") startEdit(id);
+    if (action === "delete") {
+      if (e.detail > 1) return; // second click of a double-click: the next row may have moved into the place
+      controller.remove(list, id);
+    } else if (action === "edit") startEdit(id);
     else if (action === "deadline") startDeadline(id);
     else if (action === "toggle") {
       if (e.detail > 1) return; // second click of a double-click

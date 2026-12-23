@@ -129,11 +129,12 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
       if (r.refused) refused.push(r.refused);
       if (cur === before) continue;
       const item = before.items.find((i) => "id" in op && i.id === op.id);
+      const name = item?.name ?? "(no name)";
       switch (op.type) {
         case "add": parts.push(`Add ${normalizeName(op.name)} to ${list}`); break;
-        case "toggle": parts.push(`${item?.done ? "Untick" : "Tick"} ${item?.name}`); break;
-        case "rename": parts.push(`Rename ${item?.name} to ${normalizeName(op.name)}`); break;
-        case "delete": parts.push(`Remove ${item?.name} from ${list}`); break;
+        case "toggle": parts.push(`${item?.done ? "Untick" : "Tick"} ${name}`); break;
+        case "rename": parts.push(`Rename ${name} to ${normalizeName(op.name)}`); break;
+        case "delete": parts.push(`Remove ${name} from ${list}`); break;
         case "clear": {
           const n = before.items.filter((i) => i.done).length;
           parts.push(`Clear ${n} done ${n === 1 ? "item" : "items"} from ${list}`);
@@ -141,7 +142,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
         }
         case "forget": parts.push(`Remove ${normalizeName(op.name)} from reserved`); break;
         case "deadline":
-          parts.push(op.deadline === null ? `Remove deadline of ${item?.name}` : `Set deadline of ${item?.name} to ${op.deadline}`);
+          parts.push(op.deadline === null ? `Remove deadline of ${name}` : `Set deadline of ${name} to ${op.deadline}`);
           break;
       }
     }
