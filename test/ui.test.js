@@ -616,6 +616,17 @@ test("a click on Clear removes the done items and keeps the others", async () =>
   assert.deepEqual(p.messages, ["Clear 1 done item from todo"]);
 });
 
+test("Clear within the double-click delay sends the waiting ticks first and clears those items too", async (t) => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null), todoItem("c", "write", null));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("b"), "toggle").click();
+  p.els.clear.click();
+  t.mock.timers.tick(CLICK_DELAY_MS * 2); // a late second toggle would show up in the queue
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["c"]);
+  assert.equal(p.queue().length, 0);
+});
+
 test("a double-click renames and does not tick", async (t) => {
   const p = await panel(todoItem("a", "call", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });

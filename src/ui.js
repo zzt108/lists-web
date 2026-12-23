@@ -458,9 +458,12 @@ export function bindPanel(doc, list, root, controller) {
       submit();
     }
   });
-  els.clear.addEventListener("click", () => controller.clear(list));
+  els.clear.addEventListener("click", () => {
+    runWaitingToggles(); // first, so that Clear also takes the rows ticked a moment ago
+    controller.clear(list);
+  });
 
-  /** Run the delayed toggles now: a late one would close an editor opened in the meantime. */
+  /** Run the delayed toggles now: a late one would close an editor opened meanwhile, or miss a Clear. */
   function runWaitingToggles() {
     const toggles = [...pending];
     for (const [, { timer }] of toggles) clearTimeout(timer);
