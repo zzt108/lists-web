@@ -545,7 +545,8 @@ export function bindPanel(doc, list, root, controller) {
       submit();
     }
   });
-  els.clear.addEventListener("click", () => {
+  els.clear.addEventListener("click", (/** @type {MouseEvent} */ e) => {
+    if (e.detail > 1) return; // the second click of a double-click on the × of the last row, whose place Clear took
     runWaitingToggles(); // first, so that Clear also takes the rows ticked a moment ago
     controller.clear(list);
   });

@@ -28,6 +28,12 @@ test("normalizeName does not cut an emoji in half", () => {
   assert.equal(normalizeName("a".repeat(499) + "🥛"), "a".repeat(499));
   assert.equal(normalizeName("a".repeat(498) + "🥛"), "a".repeat(498) + "🥛");
   assert.equal(normalizeName("a".repeat(498) + "🥛🥛"), "a".repeat(498) + "🥛");
+  const loneHalf = "a".repeat(499) + "\uD83E";
+  assert.equal(normalizeName(loneHalf + "a"), loneHalf, "a half that was alone before the cut stays");
+});
+
+test("normalizeName trims again after the cut", () => {
+  assert.equal(normalizeName("a".repeat(499) + " b"), "a".repeat(499));
 });
 
 test("isDuplicate is NFC + case insensitive", () => {

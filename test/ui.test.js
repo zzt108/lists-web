@@ -769,6 +769,26 @@ test("the second click of a double-click on × does not delete the row that slid
   assert.deepEqual(p.remote.file.items, [], "the keyboard too");
 });
 
+test("the second click of a double-click on the last × does not press Clear, which slid under the mouse", async () => {
+  const done = (id, name) => ({ ...todoItem(id, name, null), done: true });
+  const p = await panel(todoItem("a", "call", null), done("b", "pay"), done("c", "write"));
+  action(p.row("c"), "delete").fire("click", { detail: 1 });
+  p.els.clear.fire("click", { detail: 2 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["a", "b"]);
+  assert.deepEqual(p.messages, ["Remove write from todo"]);
+  p.els.clear.fire("click", { detail: 1 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["a"], "a new click clears");
+});
+
+test("Clear works from the keyboard: its click has the detail 0", async () => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
+  p.els.clear.fire("click", { detail: 0 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
+});
+
 test("an editor opened within the double-click delay runs the waiting ticks first and stays open", async (t) => {
   const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });
