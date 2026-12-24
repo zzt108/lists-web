@@ -320,6 +320,59 @@ test("an unreadable deadline is never drawn", () => {
   }
 });
 
+// ---- quantity on rows -----------------------------------------------------------------------
+const counted = (id, name, quantity, done = false) => ({ ...item(id, name, done), quantity });
+
+test("a Shopping row shows the quantity in front of the name and says the pieces at the end of its label", () => {
+  const li = buildRow(doc, "shopping", counted("a", "milk", 3), 2);
+  assert.equal(byClass(li, "name")[0].textContent, "3× milk");
+  assert.equal(li.children[0].getAttribute("aria-label"), "Not bought, item 3: milk, 3 pieces");
+  const bought = buildRow(doc, "shopping", counted("a", "milk", 2, true), 2);
+  assert.equal(byClass(bought, "name")[0].textContent, "2× milk");
+  assert.equal(bought.children[0].getAttribute("aria-label"), "Bought, item 3: milk, 2 pieces");
+});
+
+test("one piece, an unreadable quantity and a to-do show and say only the name", () => {
+  for (const value of [undefined, 1, 0, 100, 2.5, "3", {}, [3]]) {
+    const li = buildRow(doc, "shopping", counted("a", "milk", value), 0);
+    assert.equal(byClass(li, "name")[0].textContent, "milk");
+    assert.equal(li.children[0].getAttribute("aria-label"), "Not bought, item 1: milk");
+  }
+  const todo = buildRow(doc, "todo", counted("a", "call", 3), 0);
+  assert.equal(byClass(todo, "name")[0].textContent, "call");
+  assert.equal(todo.children[0].getAttribute("aria-label"), "Not done, item 1: call");
+});
+
+test("the ± button is only on open Shopping rows, before Rename", () => {
+  const actions = (li) => li.children.map((c) => c.getAttribute("data-action"));
+  const open = buildRow(doc, "shopping", item("a", "milk"), 2);
+  assert.deepEqual(actions(open), ["toggle", "quantity", "edit", "delete"]);
+  assert.equal(action(open, "quantity").textContent, "±");
+  assert.equal(action(open, "quantity").getAttribute("aria-label"), "Change quantity, item 3");
+  assert.deepEqual(actions(buildRow(doc, "shopping", counted("a", "milk", 3, true), 0)), ["toggle", "edit", "delete"]);
+  assert.deepEqual(actions(buildRow(doc, "todo", item("a", "call"), 0)), ["toggle", "deadline", "edit", "delete"]);
+});
+
+test("a row without a name shows no count and no \"undefined\"", () => {
+  for (const [list, name] of [["shopping", undefined], ["shopping", null], ["todo", undefined]]) {
+    const li = buildRow(doc, list, counted("a", name, 3), 0);
+    assert.equal(byClass(li, "name")[0].textContent, "");
+    assert.match(li.children[0].getAttribute("aria-label"), /: no name/);
+  }
+});
+
+test("the rename box holds only the name, and a rename keeps the quantity", async () => {
+  const p = await boundPanel({ list: "shopping", items: [counted("a", "milk", 3)] });
+  action(p.row("a"), "edit").click();
+  const input = p.row("a").children[0];
+  assert.equal(input.value, "milk");
+  input.value = "oat milk";
+  input.fire("keydown", { key: "Enter" });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items, [counted("a", "oat milk", 3)]);
+  assert.equal(byClass(p.row("a"), "name")[0].textContent, "3× oat milk");
+});
+
 // ---- deadline editor (bound panel, real controller and store) -------------------------------
 const panel = (...items) => boundPanel({ list: "todo", items });
 async function boundPanel(file) {
@@ -501,6 +554,293 @@ test("an open deadline editor has the number the row had on the screen", async (
   const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
   assert.equal(p.open("a").input.getAttribute("aria-label"), "Deadline, item 2: call");
   assert.equal(p.open("b").input.getAttribute("aria-label"), "Deadline, item 1: pay");
+});
+
+// ---- quantity editor (bound panel) ----------------------------------------------------------
+/** A Shopping panel; `edit` presses ± and returns the parts of the open editor. */
+async function shoppingPanel(...items) {
+  const p = await boundPanel({ list: "shopping", items });
+  const parts = (id) => {
+    const nodes = all(p.row(id));
+    const labelled = (label) => nodes.find((n) => n.getAttribute("aria-label") === label);
+    const texted = (text) => nodes.find((n) => n.className === "edit-btn" && n.textContent === text);
+    return {
+      box: nodes.find((n) => n.className === "quantity-edit"), number: nodes.find((n) => n.className === "count"),
+      minus: labelled("One less"), plus: labelled("One more"), save: texted("Save"), cancel: texted("Cancel"),
+    };
+  };
+  const plusMinus = (id) => action(p.row(id), "quantity");
+  return { ...p, parts, plusMinus, edit: (id) => { plusMinus(id).click(); return parts(id); }, editing: () => p.controller.snapshot("shopping").editingId };
+}
+const press = (button, times) => { for (let i = 0; i < times; i++) button.click(); };
+/** One click of the mouse with everything the browser sends for it; `detail` is its number in a quick series. */
+const mouse = (p, el, detail) => {
+  const down = el.fire("mousedown", { detail });
+  p.d.fire("mouseup");
+  el.fire("click", { detail });
+  if (detail === 2) el.fire("dblclick", { detail });
+  return down;
+};
+
+test("± opens the editor with the count shown, the focus on plus, and Save disabled", async () => {
+  const p = await shoppingPanel(counted("b", "eggs", 2, true), counted("a", "milk", 3), counted("c", "bread", "3"));
+  const e = p.edit("a");
+  assert.equal(e.number.textContent, "3");
+  assert.equal(e.number.getAttribute("aria-live"), "polite");
+  assert.equal(e.box.getAttribute("aria-label"), "Quantity, item 1: milk", "the number the row had on the screen");
+  assert.equal(p.d.activeElement, e.plus);
+  assert.equal(e.save.disabled, true);
+  assert.equal(p.edit("c").number.textContent, "1", "an unreadable value is one piece");
+  assert.ok(p.plusMinus("a"), "opening one closes the other");
+  action(p.row("a"), "edit").click();
+  assert.equal(p.row("a").children[0].className, "edit-input");
+  assert.ok(p.plusMinus("c"), "and so does a rename");
+});
+
+test("the quantity editor of an item without a name does not say \"undefined\"", async () => {
+  const p = await shoppingPanel(item("a", undefined));
+  assert.equal(p.edit("a").box.getAttribute("aria-label"), "Quantity, item 1: no name");
+});
+
+test("minus stops at 1 and plus at 99; the button there stays focusable", async () => {
+  for (const [start, name, other, limit] of [[2, "minus", "plus", "1"], [98, "plus", "minus", "99"]]) {
+    const p = await shoppingPanel(counted("a", "milk", start));
+    const e = p.edit("a");
+    assert.deepEqual([e[name].getAttribute("aria-disabled"), e[other].getAttribute("aria-disabled")], ["false", "false"]);
+    e[name].focus();
+    press(e[name], 3);
+    assert.equal(e.number.textContent, limit);
+    assert.equal(e[name].getAttribute("aria-disabled"), "true");
+    assert.equal(e[name].disabled, false);
+    assert.equal(p.d.activeElement, e[name]);
+    e[other].click();
+    assert.equal(e.number.textContent, String(start));
+    assert.equal(e[name].getAttribute("aria-disabled"), "false");
+  }
+});
+
+test("quick clicks on plus and minus all count", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  mouse(p, p.plusMinus("a"), 1);
+  const e = p.parts("a");
+  for (const detail of [1, 2, 3, 4, 5]) mouse(p, e.plus, detail);
+  assert.equal(e.number.textContent, "6");
+  for (const detail of [1, 2, 3]) mouse(p, e.minus, detail);
+  assert.equal(e.number.textContent, "3");
+  assert.equal(p.editing(), "a");
+});
+
+test("Save queues one operation, the row shows the count and the focus returns to ±", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  let e = p.edit("a");
+  press(e.plus, 2);
+  mouse(p, e.save, 1);
+  assert.deepEqual(p.queue(), [{ type: "quantity", id: "a", quantity: 3 }]);
+  assert.equal(byClass(p.row("a"), "name")[0].textContent, "3× milk");
+  assert.equal(p.d.activeElement, p.plusMinus("a"));
+  await p.settle();
+  e = p.edit("a");
+  press(e.minus, 2);
+  e.save.click();
+  await p.settle();
+  assert.deepEqual(p.remote.file.items, [item("a", "milk")], "one piece has no field");
+  assert.deepEqual(p.messages, ["Set quantity of milk to 3", "Set quantity of milk to 1"]);
+});
+
+test("Save is active only when the number differs from the one at opening", async () => {
+  const p = await shoppingPanel(counted("a", "milk", 3));
+  const e = p.edit("a");
+  e.plus.click();
+  assert.equal(e.save.disabled, false);
+  e.minus.click();
+  assert.equal(e.save.disabled, true);
+  e.save.click();
+  assert.equal(p.editing(), "a");
+  assert.equal(p.queue().length, 0);
+});
+
+test("a sync while the editor is open keeps it, and an untouched number does not become a change", async () => {
+  const p = await shoppingPanel(counted("a", "milk", 3));
+  const e = p.edit("a");
+  p.remote.file.items[0].quantity = 5;
+  await p.settle();
+  assert.equal(all(p.row("a")).includes(e.plus), true);
+  assert.equal(p.d.activeElement, e.plus);
+  assert.deepEqual([e.number.textContent, e.save.disabled], ["3", true]);
+  e.plus.click();
+  await p.settle();
+  assert.equal(e.number.textContent, "4");
+  e.plus.click();
+  e.save.click(); // 5 is what the list has by now
+  assert.equal(p.editing(), null);
+  assert.equal(p.queue().length, 0);
+  const again = p.edit("a");
+  assert.equal(again.number.textContent, "5");
+  again.minus.click();
+  again.save.click();
+  await p.settle();
+  assert.deepEqual(p.messages, ["Set quantity of milk to 4"]);
+});
+
+test("Cancel, and Escape on every button, close without a change and give the focus back to ±", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  const escape = (name) => (e) => e[name].fire("keydown", { key: "Escape" });
+  for (const close of [(e) => e.cancel.click(), (e) => mouse(p, e.cancel, 1), ...["minus", "plus", "save", "cancel"].map(escape)]) {
+    const e = p.edit("a");
+    e.plus.click();
+    close(e);
+    assert.equal(p.editing(), null);
+    assert.equal(p.d.activeElement, p.plusMinus("a"));
+    assert.equal(byClass(p.row("a"), "name")[0].textContent, "milk");
+  }
+  assert.equal(p.queue().length, 0);
+});
+
+test("a held Enter does nothing on the editor's buttons and does not open the editor again", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  const prevented = (el, repeat) => el.fire("keydown", { key: "Enter", repeat }).defaultPrevented;
+  for (const last of ["save", "cancel"]) {
+    const e = p.edit("a");
+    e.plus.click();
+    for (const name of ["minus", "plus", "save", "cancel"]) {
+      assert.equal(prevented(e[name], true), true, name);
+      assert.equal(prevented(e[name], false), false, name);
+    }
+    e[last].click();
+    assert.equal(p.d.activeElement, p.plusMinus("a"));
+    assert.equal(prevented(p.plusMinus("a"), true), true);
+    assert.equal(prevented(p.plusMinus("a"), false), false);
+    await p.settle();
+  }
+});
+
+test("the focus on ± survives new rows", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  p.edit("a").cancel.click();
+  const before = p.d.activeElement;
+  p.remote.file.items.unshift(item("b", "eggs"));
+  await p.settle();
+  assert.notEqual(p.plusMinus("a"), before, "the rows are new");
+  assert.equal(p.d.activeElement, p.plusMinus("a"));
+  p.remote.file.items[1].done = true;
+  await p.settle();
+  assert.equal(p.d.activeElement, p.els.input, "a bought row has no ±");
+});
+
+test("another change of the list closes the quantity editor without saving", async () => {
+  const p = await shoppingPanel(item("a", "milk"), item("b", "eggs"));
+  p.edit("a").plus.click();
+  await p.controller.toggle("shopping", "b", true);
+  assert.equal(p.editing(), null);
+  assert.ok(p.plusMinus("a"));
+  assert.deepEqual(p.messages, ["Tick eggs"]);
+});
+
+test("the item is ticked while the editor is open: Save still works, the focus goes to the add box", async () => {
+  for (const name of ["save", "cancel"]) {
+    const p = await shoppingPanel(item("a", "milk"));
+    const e = p.edit("a");
+    e.plus.click();
+    p.remote.file.items[0].done = true;
+    await p.settle();
+    assert.equal(p.editing(), "a");
+    e[name].click();
+    assert.equal(p.d.activeElement, p.els.input);
+    await p.settle();
+    assert.deepEqual(p.messages, name === "save" ? ["Set quantity of milk to 2"] : []);
+    assert.equal(p.remote.file.items[0].done, true);
+  }
+});
+
+test("the item is gone while the editor is open: it stays, Save changes nothing, the focus goes to the add box", async () => {
+  for (const name of ["save", "cancel"]) {
+    const p = await shoppingPanel(item("a", "milk"), item("b", "eggs"));
+    const e = p.edit("a");
+    e.plus.click();
+    p.remote.file.items.shift();
+    await p.settle();
+    assert.equal(all(p.row("a")).includes(e.save), true);
+    e[name].click();
+    assert.equal(p.row("a"), undefined);
+    assert.equal(p.d.activeElement, p.els.input);
+    assert.equal(p.queue().length, 0);
+    assert.deepEqual(p.messages, []);
+  }
+});
+
+test("a held Enter that closed the editor does not add the text left in the add box", async () => {
+  const p = await shoppingPanel(item("a", "milk"));
+  p.els.input.value = "half typed";
+  assert.equal(p.els.input.fire("keydown", { key: "Enter", repeat: true }).defaultPrevented, true);
+  assert.equal(p.els.input.value, "half typed");
+  assert.equal(p.queue().length, 0);
+});
+
+test("± within the double-click delay runs the waiting tick first; a row bought by it opens no editor", async (t) => {
+  const p = await shoppingPanel(item("a", "milk"), item("b", "eggs"));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  action(p.row("a"), "toggle").click();
+  p.plusMinus("a").focus();
+  p.plusMinus("a").click();
+  assert.equal(p.editing(), null);
+  assert.equal(p.row("a").className, "row done");
+  assert.equal(p.d.activeElement, p.els.input);
+  action(p.row("b"), "toggle").click();
+  action(p.row("a"), "toggle").click();
+  const e = p.edit("b"); // ticked by its own waiting click
+  assert.equal(e.box, undefined);
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [false, true]);
+  action(p.row("b"), "toggle").click();
+  const open = p.edit("a"); // the tick of another row: the editor stays open
+  t.mock.timers.tick(CLICK_DELAY_MS * 2);
+  assert.equal(p.editing(), "a");
+  assert.equal(p.d.activeElement, open.plus);
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.done), [false, false]);
+});
+
+test("the second click of a double-click on ± does nothing in the editor, wherever it lands", async () => {
+  for (const name of ["minus", "plus", "save", "cancel", "number", "box"]) {
+    const p = await shoppingPanel(counted("a", "milk", 3));
+    mouse(p, p.plusMinus("a"), 1);
+    const e = p.parts("a");
+    assert.equal(mouse(p, e[name], 2).defaultPrevented, true, "the focus stays on plus");
+    assert.equal(p.editing(), "a", name);
+    assert.equal(e.number.textContent, "3", name);
+    mouse(p, e.plus, 1);
+    assert.equal(e.number.textContent, "4", "a new click counts");
+  }
+});
+
+test("the second click of a double-click on Save or Cancel does nothing, wherever it lands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const name of ["save", "cancel"]) {
+    for (const under of ["toggle", "quantity", "edit", "delete"]) {
+      const p = await shoppingPanel(item("a", "milk"));
+      mouse(p, p.plusMinus("a"), 1);
+      const e = p.parts("a");
+      mouse(p, e.plus, 1);
+      mouse(p, e[name], 1);
+      assert.equal(mouse(p, action(p.row("a"), under), 2).defaultPrevented, true);
+      t.mock.timers.tick(CLICK_DELAY_MS * 2);
+      assert.equal(p.editing(), null, `${name}, ${under}`);
+      assert.equal(p.d.activeElement, p.plusMinus("a"));
+      await p.settle();
+      assert.deepEqual(p.remote.file.items, [name === "save" ? counted("a", "milk", 2) : item("a", "milk")]);
+      mouse(p, p.plusMinus("a"), 1);
+      assert.equal(p.editing(), "a", "a new click works");
+    }
+  }
+});
+
+test("the controller queues nothing for an unchanged quantity", async () => {
+  const p = await shoppingPanel(counted("a", "milk", 3), item("b", "eggs"));
+  assert.equal(p.controller.setQuantity("shopping", "a", 3), null);
+  assert.equal(p.controller.setQuantity("shopping", "b", 1), null);
+  assert.equal(p.controller.setQuantity("shopping", "gone", 3), null);
+  assert.equal(p.queue().length, 0);
 });
 
 // ---- a redraw never swallows a click --------------------------------------------------------

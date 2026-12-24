@@ -11,6 +11,7 @@
  * @property {string|null} doneAt
  * @property {string} [startDate]
  * @property {string|null} [deadline]
+ * @property {unknown} [quantity] shopping only: pieces to buy, 2 to 99, no field for one piece; read it with `quantityOf`
  *
  * @typedef {Object} ListFile
  * @property {string} list "shopping" or "todo"
@@ -23,9 +24,11 @@
  *   | {type:"delete", id:string}
  *   | {type:"clear"}
  *   | {type:"forget", name:string}
- *   | {type:"deadline", id:string, deadline:string|null}} Op
+ *   | {type:"deadline", id:string, deadline:string|null}
+ *   | {type:"quantity", id:string, quantity:number}} Op
  *   `done` of a toggle is the wanted state; it is missing only in a queue of the older version, then the toggle flips.
  *   `forget` is for shopping only: it removes the name from `reserved`, not from the list.
+ *   `quantity` is for shopping only: the wanted number, not a difference, so a repeated replay does no harm.
  *
  * @typedef {Object} Ctx
  * @property {() => string} now UTC ISO string without milliseconds
@@ -38,6 +41,7 @@
 export const MAX_ITEMS = 99;
 export const MAX_RESERVED = 99;
 export const MAX_NAME = 500;
+export const MAX_QUANTITY = 99;
 export const REFUSED_DUPLICATE = "Already on the list";
 export const REFUSED_FULL = "List full";
 
@@ -74,6 +78,35 @@ export function isDate(text) {
  */
 export function dueText(deadline) {
   return isDate(deadline) ? `Due ${deadline}` : null;
+}
+
+/** @param {unknown} n @returns {n is number} */
+const isQuantity = (n) => Number.isInteger(n) && Number(n) >= 1 && Number(n) <= MAX_QUANTITY;
+
+/**
+ * Pieces to buy; a missing field or anything but a whole number from 1 to 99 is one piece. No meaning on a to-do.
+ * @param {Item} item
+ * @returns {number}
+ */
+export function quantityOf(item) {
+  return isQuantity(item.quantity) ? item.quantity : 1;
+}
+
+/** @param {Item} item @returns {Item} */
+function withoutQuantity({ quantity, ...rest }) {
+  return rest;
+}
+
+/**
+ * "3× milk"; the name alone for one piece, on To-do and without a readable name (then maybe empty).
+ * @param {string} list
+ * @param {Item} item
+ * @returns {string}
+ */
+export function shownName(list, item) {
+  const n = quantityOf(item);
+  const counted = list !== "todo" && n > 1 && typeof item.name === "string" && item.name.trim() !== "";
+  return counted ? `${n}× ${item.name}` : item.name ?? "";
 }
 
 /** @param {string} name */
@@ -149,8 +182,10 @@ export function applyOp(file, op, ctx) {
       const dup = findDuplicate(file.items, name);
       if (dup) {
         if (!dup.done) return { file, refused: REFUSED_DUPLICATE };
+        // A new purchase: the old count does not come back.
+        const again = file.list === "todo" ? (/** @type {Item} */ i) => i : withoutQuantity;
         return {
-          file: mapItem(file, dup.id, (i) => ({ ...i, done: false, doneAt: null })),
+          file: mapItem(file, dup.id, (i) => ({ ...again(i), done: false, doneAt: null })),
           refused: null,
         };
       }
@@ -204,6 +239,12 @@ export function applyOp(file, op, ctx) {
       // A missing field counts as null; an unreadable value differs from null, so it can be removed.
       if ((cur.deadline ?? null) === op.deadline) return same;
       return { file: mapItem(file, op.id, (i) => ({ ...i, deadline: op.deadline })), refused: null };
+    }
+    case "quantity": {
+      const cur = file.items.find((i) => i.id === op.id);
+      if (file.list === "todo" || !cur || !isQuantity(op.quantity) || op.quantity === quantityOf(cur)) return same;
+      const set = (/** @type {Item} */ i) => (op.quantity === 1 ? withoutQuantity(i) : { ...i, quantity: op.quantity });
+      return { file: mapItem(file, op.id, set), refused: null };
     }
     default:
       return same;

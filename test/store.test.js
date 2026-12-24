@@ -367,6 +367,48 @@ test("deadline: a rename made elsewhere is kept; a removed to-do commits nothing
   assert.equal(store.getView("todo").queue.length, 0);
 });
 
+test("quantity: it waits in the queue, shows at once, and the commit message matches the app", async () => {
+  const { store, client, storage } = setup();
+  await store.sync("shopping");
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 3 });
+  assert.deepEqual(JSON.parse(storage.getItem("lists.queue.shopping")), [{ type: "quantity", id: "m1", quantity: 3 }]);
+  assert.equal(store.getView("shopping").file.items[0].quantity, 3);
+  await store.sync("shopping");
+  assert.equal(client.puts.at(-1).message, "Set quantity of milk to 3");
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 1 });
+  await store.sync("shopping");
+  assert.equal(client.puts.at(-1).message, "Set quantity of milk to 1");
+  assert.deepEqual(client.files.get(PATH).file.items[0], item("m1", "milk"));
+});
+
+test("quantity: a rename made elsewhere is kept; a removed item commits nothing", async () => {
+  const { store, client } = setup();
+  await store.sync("shopping");
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 3 });
+  client.external(PATH, (f) => { f.items[0].name = "oat milk"; });
+  await store.sync("shopping");
+  assert.deepEqual(client.files.get(PATH).file.items, [{ ...item("m1", "oat milk"), quantity: 3 }]);
+
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 5 });
+  client.external(PATH, (f) => { f.items = []; });
+  const puts = client.puts.length;
+  await store.sync("shopping");
+  assert.equal(client.puts.length, puts);
+  assert.equal(store.getView("shopping").queue.length, 0);
+});
+
+test("quantity: two changes wait, the last one stays", async () => {
+  const { store, client } = setup();
+  await store.sync("shopping");
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 3 });
+  store.enqueue("shopping", { type: "quantity", id: "m1", quantity: 5 });
+  assert.equal(store.getView("shopping").queue.length, 2);
+  await store.sync("shopping");
+  assert.equal(client.files.get(PATH).file.items[0].quantity, 5);
+  assert.equal(client.puts.at(-1).message, "Set quantity of milk to 3; Set quantity of milk to 5");
+  assert.equal(store.getView("shopping").queue.length, 0);
+});
+
 test("forget: it waits in the queue, shows at once, and its commit message names reserved", async () => {
   const { store, client, storage } = setup({ [PATH]: { list: "shopping", items: [item("a", "eggs")], reserved: ["milk", "bread"] } });
   await store.sync("shopping");
