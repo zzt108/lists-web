@@ -315,6 +315,23 @@ test("a non-client error is not swallowed", async () => {
   await assert.rejects(store.sync("shopping"), TypeError);
 });
 
+test("commit messages of an item without a name say so", async () => {
+  const path = ".data/todo.json";
+  for (const [op, message] of [
+    [{ type: "toggle", id: "t1", done: true }, "Tick (no name)"],
+    [{ type: "rename", id: "t1", name: "call" }, "Rename (no name) to call"],
+    [{ type: "delete", id: "t1" }, "Remove (no name) from todo"],
+    [{ type: "deadline", id: "t1", deadline: "2026-12-30" }, "Set deadline of (no name) to 2026-12-30"],
+    [{ type: "deadline", id: "t1", deadline: null }, "Remove deadline of (no name)"],
+  ]) {
+    const { store, client } = setup({ [path]: { list: "todo", items: [{ ...item("t1", undefined), deadline: "2026-12-29" }] } });
+    await store.sync("todo");
+    store.enqueue("todo", op);
+    await store.sync("todo");
+    assert.equal(client.puts.at(-1).message, message);
+  }
+});
+
 test("deadline ops: queue keeps date or null, commit messages match the app", async () => {
   const path = ".data/todo.json";
   const { store, client, storage } = setup({ [path]: { list: "todo", items: [item("t1", "tax return")] } });

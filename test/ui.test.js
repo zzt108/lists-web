@@ -755,6 +755,40 @@ test("the second click of a slow double-click does nothing to the row that slid 
   assert.equal(p.row("b").children[0].className, "edit-input", "a new double-click renames it");
 });
 
+test("the second click of a double-click on × does not delete the row that slid under the mouse", async () => {
+  const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null), todoItem("c", "write", null));
+  action(p.row("a"), "delete").fire("click", { detail: 1 });
+  action(p.row("b"), "delete").fire("click", { detail: 2 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b", "c"]);
+  action(p.row("b"), "delete").fire("click", { detail: 1 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["c"], "a new click deletes it");
+  action(p.row("c"), "delete").fire("click", { detail: 0 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items, [], "the keyboard too");
+});
+
+test("the second click of a double-click on the last × does not press Clear, which slid under the mouse", async () => {
+  const done = (id, name) => ({ ...todoItem(id, name, null), done: true });
+  const p = await panel(todoItem("a", "call", null), done("b", "pay"), done("c", "write"));
+  action(p.row("c"), "delete").fire("click", { detail: 1 });
+  p.els.clear.fire("click", { detail: 2 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["a", "b"]);
+  assert.deepEqual(p.messages, ["Remove write from todo"]);
+  p.els.clear.fire("click", { detail: 1 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["a"], "a new click clears");
+});
+
+test("Clear works from the keyboard: its click has the detail 0", async () => {
+  const p = await panel({ ...todoItem("a", "call", null), done: true }, todoItem("b", "pay", null));
+  p.els.clear.fire("click", { detail: 0 });
+  await p.settle();
+  assert.deepEqual(p.remote.file.items.map((i) => i.id), ["b"]);
+});
+
 test("an editor opened within the double-click delay runs the waiting ticks first and stays open", async (t) => {
   const p = await panel(todoItem("a", "call", null), todoItem("b", "pay", null));
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -852,6 +886,27 @@ test("the add box keeps its text on another key and on the Enter of an input met
   p.els.input.fire("keydown", { key: "Enter", isComposing: true });
   assert.equal(p.els.input.value, "call");
   assert.equal(p.queue().length, 0);
+});
+
+test("an item without a name: an empty rename box, and no word \"undefined\" for a screen reader", async () => {
+  for (const name of [undefined, null]) {
+    const p = await panel(todoItem("a", name, null));
+    assert.equal(p.row("a").children[0].getAttribute("aria-label"), "Not done, item 1: no name");
+    action(p.row("a"), "deadline").click();
+    assert.equal(all(p.row("a")).find((n) => n.className === "date-input").getAttribute("aria-label"), "Deadline, item 1: no name");
+    p.controller.cancelEdit("todo");
+    action(p.row("a"), "edit").click();
+    const input = p.row("a").children[0];
+    assert.equal(input.value, "");
+    input.fire("keydown", { key: "Enter" });
+    assert.equal(p.queue().length, 0, "nothing to save");
+    assert.ok(action(p.row("a"), "edit"), "the editor is closed");
+    action(p.row("a"), "edit").click();
+    p.row("a").children[0].value = "call";
+    p.row("a").children[0].fire("keydown", { key: "Enter" });
+    await p.settle();
+    assert.equal(p.remote.file.items[0].name, "call");
+  }
 });
 
 test("Enter saves a rename, but not the Enter of an input method", async () => {

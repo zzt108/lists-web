@@ -48,8 +48,11 @@ export const REFUSED_FULL = "List full";
  */
 export function normalizeName(name) {
   if (typeof name !== "string") return null;
-  const trimmed = name.trim().slice(0, MAX_NAME).trim();
-  return trimmed === "" ? null : trimmed;
+  const trimmed = name.trim();
+  // Not between the two halves of an emoji, as in the app.
+  const cut = /^[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(trimmed.slice(MAX_NAME - 1, MAX_NAME + 1)) ? MAX_NAME - 1 : MAX_NAME;
+  const text = trimmed.slice(0, cut).trim();
+  return text === "" ? null : text;
 }
 
 /**
