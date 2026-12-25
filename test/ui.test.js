@@ -357,7 +357,12 @@ test("a row without a name shows no count and no \"undefined\"", () => {
   for (const [list, name] of [["shopping", undefined], ["shopping", null], ["todo", undefined]]) {
     const li = buildRow(doc, list, counted("a", name, 3), 0);
     assert.equal(byClass(li, "name")[0].textContent, "");
-    assert.match(li.children[0].getAttribute("aria-label"), /: no name/);
+    assert.match(li.children[0].getAttribute("aria-label"), /: no name$/);
+  }
+  for (const name of ["", "  "]) {
+    const li = buildRow(doc, "shopping", counted("a", name, 3), 0);
+    assert.equal(byClass(li, "name")[0].textContent, name);
+    assert.doesNotMatch(li.children[0].getAttribute("aria-label"), /pieces/);
   }
 });
 
@@ -671,7 +676,7 @@ test("a sync while the editor is open keeps it, and an untouched number does not
   await p.settle();
   assert.equal(e.number.textContent, "4");
   e.plus.click();
-  e.save.click(); // 5 is what the list has by now
+  e.cancel.click();
   assert.equal(p.editing(), null);
   assert.equal(p.queue().length, 0);
   const again = p.edit("a");
@@ -680,6 +685,21 @@ test("a sync while the editor is open keeps it, and an untouched number does not
   again.save.click();
   await p.settle();
   assert.deepEqual(p.messages, ["Set quantity of milk to 4"]);
+});
+
+test("a picked number that a sync has brought meanwhile is still queued, so it wins over a newer one", async () => {
+  const p = await shoppingPanel(counted("a", "milk", 3));
+  const e = p.edit("a");
+  p.remote.file.items[0].quantity = 5;
+  await p.settle();
+  e.plus.click();
+  e.plus.click();
+  p.remote.file.items[0].quantity = 7; // not seen here yet
+  e.save.click();
+  assert.equal(p.queue().length, 1);
+  await p.settle();
+  assert.equal(p.remote.file.items[0].quantity, 5);
+  assert.deepEqual(p.messages, ["Set quantity of milk to 5"]);
 });
 
 test("Cancel, and Escape on every button, close without a change and give the focus back to ±", async () => {
@@ -837,9 +857,9 @@ test("the second click of a double-click on Save or Cancel does nothing, whereve
 
 test("the controller queues nothing for an unchanged quantity", async () => {
   const p = await shoppingPanel(counted("a", "milk", 3), item("b", "eggs"));
-  assert.equal(p.controller.setQuantity("shopping", "a", 3), null);
-  assert.equal(p.controller.setQuantity("shopping", "b", 1), null);
-  assert.equal(p.controller.setQuantity("shopping", "gone", 3), null);
+  assert.equal(p.controller.setQuantity("shopping", "a", 3, 3), null);
+  assert.equal(p.controller.setQuantity("shopping", "b", 1, 1), null);
+  assert.equal(p.controller.setQuantity("shopping", "gone", 3, 1), null);
   assert.equal(p.queue().length, 0);
 });
 

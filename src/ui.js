@@ -4,7 +4,7 @@
 // Three parts: pure-ish rendering (render, buildRow, statusText), the controller (actions, sync
 // state; no DOM) and the DOM binding (event listeners; only this part needs a real browser).
 
-import { heroText, totalLine, displayItems, leftCount, normalizeName, isDate, dueText, visibleReserved, quantityOf, shownName, MAX_ITEMS, MAX_QUANTITY } from "./ops.js";
+import { heroText, totalLine, displayItems, leftCount, normalizeName, isDate, dueText, visibleReserved, quantityOf, shownQuantity, shownName, MAX_ITEMS, MAX_QUANTITY } from "./ops.js";
 
 export const TEXT = {
   emptyTitle: "Start your list",
@@ -121,7 +121,7 @@ export function buildRow(doc, list, item, index) {
   const state = item.done ? (list === "todo" ? "Done" : "Bought") : list === "todo" ? "Not done" : "Not bought";
   const due = list === "todo" ? dueText(item.deadline) : null;
   const dueLabel = due === null ? "" : `, ${due.charAt(0).toLowerCase()}${due.slice(1)}`;
-  const quantity = list === "todo" ? 1 : quantityOf(item);
+  const quantity = shownQuantity(list, item);
   const pieces = quantity > 1 ? `, ${quantity} pieces` : "";
   main.setAttribute("aria-label", `${state}, item ${n}: ${item.name ?? TEXT.noName}${dueLabel}${pieces}`);
   const name = doc.createElement("span");
@@ -432,16 +432,18 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
       return act(list, { type: "deadline", id, deadline });
     },
     /**
-     * Set the pieces to buy; an unchanged number just leaves edit mode.
+     * Set the pieces to buy; the number the editor opened with just leaves edit mode.
+     * Not compared with the current one: a picked number that a sync has brought meanwhile is still the user's choice.
      * @param {string} list
      * @param {string} id
      * @param {number} quantity
+     * @param {number} opened
      * @returns {Promise<void>|null}
      */
-    setQuantity(list, id, quantity) {
+    setQuantity(list, id, quantity, opened) {
       state[list].editingId = null;
       const current = store.getView(list).file.items.find((i) => i.id === id);
-      if (!current || quantityOf(current) === quantity) {
+      if (!current || quantity === opened) {
         onChange(list);
         return null;
       }
@@ -746,7 +748,7 @@ export function bindPanel(doc, list, root, controller) {
     };
     const minus = step("\u2212", TEXT.oneLess, -1);
     const plus = step("+", TEXT.oneMore, 1);
-    const saveButton = button(TEXT.save, () => close(() => controller.setQuantity(list, id, picked)));
+    const saveButton = button(TEXT.save, () => close(() => controller.setQuantity(list, id, picked, opened)));
     const update = () => {
       number.textContent = String(picked);
       // Not `disabled`: that would take the keyboard focus away.

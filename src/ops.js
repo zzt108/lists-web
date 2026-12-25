@@ -98,15 +98,24 @@ function withoutQuantity({ quantity, ...rest }) {
 }
 
 /**
- * "3× milk"; the name alone for one piece, on To-do and without a readable name (then maybe empty).
+ * The pieces to show and to say: 1 (no count) on To-do and without a readable name.
+ * @param {string} list
+ * @param {Item} item
+ * @returns {number}
+ */
+export function shownQuantity(list, item) {
+  return list !== "todo" && typeof item.name === "string" && item.name.trim() !== "" ? quantityOf(item) : 1;
+}
+
+/**
+ * "3× milk"; the name alone without a count to show (then maybe empty).
  * @param {string} list
  * @param {Item} item
  * @returns {string}
  */
 export function shownName(list, item) {
-  const n = quantityOf(item);
-  const counted = list !== "todo" && n > 1 && typeof item.name === "string" && item.name.trim() !== "";
-  return counted ? `${n}× ${item.name}` : item.name ?? "";
+  const n = shownQuantity(list, item);
+  return n > 1 ? `${n}× ${item.name}` : item.name ?? "";
 }
 
 /** @param {string} name */
