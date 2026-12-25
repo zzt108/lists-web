@@ -4,7 +4,7 @@
 // Three parts: pure-ish rendering (render, buildRow, statusText), the controller (actions, sync
 // state; no DOM) and the DOM binding (event listeners; only this part needs a real browser).
 
-import { heroText, totalLine, displayItems, leftCount, normalizeName, isDate, dueText, visibleReserved, MAX_ITEMS } from "./ops.js";
+import { heroText, totalLine, displayItems, leftCount, normalizeName, isDate, dueText, visibleReserved, quantityOf, shownQuantity, shownName, MAX_ITEMS, MAX_QUANTITY } from "./ops.js";
 
 export const TEXT = {
   emptyTitle: "Start your list",
@@ -21,6 +21,8 @@ export const TEXT = {
   noDeadline: "No deadline",
   noName: "no name",
   cancel: "Cancel",
+  oneLess: "One less",
+  oneMore: "One more",
 };
 
 /** The dates the deadline editor offers. */
@@ -99,7 +101,7 @@ function calendarIcon(doc) {
 
 /**
  * One list row. Pure: only attributes and text, no listeners (the panel uses event delegation).
- * To-do rows also get the due text and the calendar button.
+ * To-do rows also get the due text and the calendar button, open Shopping rows the ± button.
  * @param {{ createElement(tag: string): any, createElementNS(ns: string, tag: string): any }} doc
  * @param {string} list
  * @param {import("./ops.js").Item} item
@@ -119,10 +121,12 @@ export function buildRow(doc, list, item, index) {
   const state = item.done ? (list === "todo" ? "Done" : "Bought") : list === "todo" ? "Not done" : "Not bought";
   const due = list === "todo" ? dueText(item.deadline) : null;
   const dueLabel = due === null ? "" : `, ${due.charAt(0).toLowerCase()}${due.slice(1)}`;
-  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name ?? TEXT.noName}${dueLabel}`);
+  const quantity = shownQuantity(list, item);
+  const pieces = quantity > 1 ? `, ${quantity} pieces` : "";
+  main.setAttribute("aria-label", `${state}, item ${n}: ${item.name ?? TEXT.noName}${dueLabel}${pieces}`);
   const name = doc.createElement("span");
   name.className = "name";
-  name.textContent = item.name;
+  name.textContent = shownName(list, item);
   const ring = doc.createElement("span");
   ring.className = "ring";
   if (due === null) {
@@ -167,6 +171,14 @@ export function buildRow(doc, list, item, index) {
     calendar.setAttribute("aria-label", `${item.deadline != null ? "Change" : "Set"} deadline, item ${n}`);
     calendar.appendChild(calendarIcon(doc));
     li.appendChild(calendar);
+  } else if (!item.done) {
+    const count = doc.createElement("button");
+    count.className = "icon-btn";
+    count.setAttribute("type", "button");
+    count.setAttribute("data-action", "quantity");
+    count.setAttribute("aria-label", `Change quantity, item ${n}`);
+    count.textContent = "\u00B1";
+    li.appendChild(count);
   }
   li.appendChild(edit);
   li.appendChild(del);
@@ -232,7 +244,7 @@ function buildReservedRow(doc, name, full) {
  */
 
 /**
- * Draw one panel from a store view. While a row is being edited (name or deadline) the item list
+ * Draw one panel from a store view. While a row is being edited (name, deadline or quantity) the item list
  * is left alone, so a background refresh cannot throw away what the user is typing. `keepRows`
  * leaves it alone too, and `keepReserved` the Reserved section.
  * @param {{ createElement(tag: string): any, createElementNS(ns: string, tag: string): any }} doc
@@ -337,7 +349,7 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
   /**
    * Any change closes an open editor, so the rows are redrawn.
    * @param {string} list
-   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null}} input
+   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null, quantity?: number}} input
    */
   function act(list, input) {
     state[list].editingId = null;
@@ -420,6 +432,24 @@ export function createController({ store, onChange, onAuth = () => {}, lists = [
       return act(list, { type: "deadline", id, deadline });
     },
     /**
+     * Set the pieces to buy; the number the editor opened with just leaves edit mode.
+     * Not compared with the current one: a picked number that a sync has brought meanwhile is still the user's choice.
+     * @param {string} list
+     * @param {string} id
+     * @param {number} quantity
+     * @param {number} opened
+     * @returns {Promise<void>|null}
+     */
+    setQuantity(list, id, quantity, opened) {
+      state[list].editingId = null;
+      const current = store.getView(list).file.items.find((i) => i.id === id);
+      if (!current || quantity === opened) {
+        onChange(list);
+        return null;
+      }
+      return act(list, { type: "quantity", id, quantity });
+    },
+    /**
      * @param {string} list
      * @param {string|null} id
      */
@@ -467,9 +497,12 @@ export function bindPanel(doc, list, root, controller) {
   /** @param {string|null} id @returns {any} */
   const rowOf = (id) => Array.from(els.items.children).find((/** @type {any} */ li) => li.getAttribute("data-id") === id);
 
-  /** Focus the row's calendar button; the add box when the row is gone. */
-  const focusCalendar = (/** @type {string} */ id) => {
-    const button = Array.from(rowOf(id)?.children ?? []).find((/** @type {any} */ c) => c.getAttribute("data-action") === "deadline");
+  /** The row buttons that open an editor and get the focus back from it. */
+  const OPENERS = ["deadline", "quantity"];
+
+  /** Focus the row's calendar or ± button; the add box when the row, or its button, is gone. */
+  const focusOpener = (/** @type {string} */ id, /** @type {string} */ action) => {
+    const button = Array.from(rowOf(id)?.children ?? []).find((/** @type {any} */ c) => c.getAttribute("data-action") === action);
     /** @type {any} */ (button ?? els.input).focus();
   };
 
@@ -524,13 +557,14 @@ export function bindPanel(doc, list, root, controller) {
     stale = pressed && ((editingId === null && items !== drawn) || reserved !== drawnReserved);
     if (!keepRows) drawn = items;
     if (!keepReserved) drawnReserved = reserved;
-    // A redraw replaces the rows: keep a keyboard user on the calendar button they were on.
+    // A redraw replaces the rows: keep a keyboard user on the calendar or ± button they were on.
     const active = /** @type {any} */ (doc.activeElement);
-    const kept = !keepRows && active?.getAttribute?.("data-action") === "deadline" ? active.closest("li") : null;
+    const opener = active?.getAttribute?.("data-action");
+    const kept = !keepRows && OPENERS.includes(opener) ? active.closest("li") : null;
     const keptId = kept && rowOf(kept.getAttribute("data-id")) === kept ? kept.getAttribute("data-id") : null;
     const keptReserved = keepReserved ? null : reservedFocus();
     render(doc, list, els, view, { status, editingId, keepRows, keepReserved });
-    if (keptId) focusCalendar(keptId);
+    if (keptId) focusOpener(keptId, opener);
     if (keptReserved) focusReserved(keptReserved);
   };
 
@@ -542,7 +576,7 @@ export function bindPanel(doc, list, root, controller) {
   els.input.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Enter" && !e.isComposing) {
       e.preventDefault();
-      submit();
+      if (!e.repeat) submit(); // the Enter that closed an editor may still be held
     }
   });
   els.clear.addEventListener("click", (/** @type {MouseEvent} */ e) => {
@@ -569,14 +603,15 @@ export function bindPanel(doc, list, root, controller) {
    * Run the waiting toggles and close an open editor, then mark this row as edited. Closing redraws
    * the rows, so the row is looked up by its id afterwards.
    * @param {string} id
+   * @param {(item: import("./ops.js").Item) => boolean} [allowed] checked after the toggles
    */
-  function openEditor(id) {
+  function openEditor(id, allowed = () => true) {
     runWaitingToggles();
     if (controller.snapshot(list).editingId) controller.cancelEdit(list);
     const items = displayItems(controller.snapshot(list).view.file);
     const index = items.findIndex((i) => i.id === id);
     const li = rowOf(id);
-    if (index < 0 || !li) return null;
+    if (index < 0 || !li || !allowed(items[index])) return null;
     controller.setEditing(list, id);
     drawn = null; // the caller replaces the row's content
     return { li, item: items[index], n: index + 1 };
@@ -610,23 +645,15 @@ export function bindPanel(doc, list, root, controller) {
     input.select();
   }
 
-  /** @param {string} id */
-  function startDeadline(id) {
-    const open = openEditor(id);
-    if (!open) return;
-    const { li, item, n } = open;
+  /**
+   * What the deadline and the quantity editor share: the box, its text buttons, and closing with Cancel,
+   * Escape or a change, which gives the focus back to the button that opened the editor.
+   * @param {string} id
+   * @param {string} action the `data-action` of that button
+   */
+  function editorFrame(id, action) {
     const box = doc.createElement("div");
-    box.className = "deadline-edit";
-
-    const input = doc.createElement("input");
-    input.type = "date";
-    input.className = "date-input";
-    input.min = MIN_DATE;
-    input.max = MAX_DATE;
-    const stored = item.deadline;
-    input.value = typeof stored === "string" && isPickable(stored) ? stored : "";
-    input.setAttribute("aria-label", `Deadline, item ${n}: ${item.name ?? TEXT.noName}`);
-
+    box.className = `${action}-edit`;
     const button = (/** @type {string} */ text, /** @type {() => void} */ onClick) => {
       const b = doc.createElement("button");
       b.className = "edit-btn";
@@ -638,14 +665,38 @@ export function bindPanel(doc, list, root, controller) {
       });
       return b;
     };
-    const cancel = () => {
-      controller.cancelEdit(list);
-      focusCalendar(id);
+    const close = (/** @type {() => void} */ change) => {
+      moved = true;
+      change();
+      focusOpener(id, action);
     };
-    const finish = (/** @type {string|null} */ deadline) => {
-      controller.setDeadline(list, id, deadline);
-      focusCalendar(id);
-    };
+    const cancel = () => close(() => controller.cancelEdit(list));
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    });
+    return { box, button, close, cancel };
+  }
+
+  /** @param {string} id */
+  function startDeadline(id) {
+    const open = openEditor(id);
+    if (!open) return;
+    const { li, item, n } = open;
+    const { box, button, close, cancel } = editorFrame(id, "deadline");
+
+    const input = doc.createElement("input");
+    input.type = "date";
+    input.className = "date-input";
+    input.min = MIN_DATE;
+    input.max = MAX_DATE;
+    const stored = item.deadline;
+    input.value = typeof stored === "string" && isPickable(stored) ? stored : "";
+    input.setAttribute("aria-label", `Deadline, item ${n}: ${item.name ?? TEXT.noName}`);
+
+    const finish = (/** @type {string|null} */ deadline) => close(() => controller.setDeadline(list, id, deadline));
     const save = () => {
       if (canSave()) finish(input.value);
     };
@@ -663,12 +714,6 @@ export function bindPanel(doc, list, root, controller) {
         if (!e.repeat) save(); // the Enter that opened the editor may still be held
       }
     });
-    box.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        cancel();
-      }
-    });
 
     box.appendChild(input);
     box.appendChild(saveButton);
@@ -676,6 +721,51 @@ export function bindPanel(doc, list, root, controller) {
     box.appendChild(button(TEXT.cancel, cancel));
     li.replaceChildren(box);
     input.focus();
+  }
+
+  /** @param {string} id */
+  function startQuantity(id) {
+    const open = openEditor(id, (item) => !item.done); // a waiting tick may have bought it just now
+    if (!open) return;
+    const { li, item, n } = open;
+    const { box, button, close, cancel } = editorFrame(id, "quantity");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", `Quantity, item ${n}: ${item.name ?? TEXT.noName}`);
+
+    const opened = quantityOf(item);
+    let picked = opened;
+    const number = doc.createElement("span");
+    number.className = "count";
+    number.setAttribute("aria-live", "polite");
+    const step = (/** @type {string} */ text, /** @type {string} */ label, /** @type {number} */ by) => {
+      const b = button(text, () => {
+        picked = Math.min(MAX_QUANTITY, Math.max(1, picked + by));
+        update();
+      });
+      b.className = "step-btn";
+      b.setAttribute("aria-label", label);
+      return b;
+    };
+    const minus = step("\u2212", TEXT.oneLess, -1);
+    const plus = step("+", TEXT.oneMore, 1);
+    const saveButton = button(TEXT.save, () => close(() => controller.setQuantity(list, id, picked, opened)));
+    const update = () => {
+      number.textContent = String(picked);
+      // Not `disabled`: that would take the keyboard focus away.
+      minus.setAttribute("aria-disabled", String(picked === 1));
+      plus.setAttribute("aria-disabled", String(picked === MAX_QUANTITY));
+      // Against the count at opening: a sync meanwhile must not turn an untouched number into a change.
+      saveButton.disabled = picked === opened;
+    };
+    update();
+    // The Enter that opened the editor may still be held, and one press is one step.
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.repeat) e.preventDefault();
+    });
+
+    for (const part of [minus, number, plus, saveButton, button(TEXT.cancel, cancel)]) box.appendChild(part);
+    li.replaceChildren(box);
+    plus.focus();
   }
 
   // The row of the last first click. A slow double-click can have its second click on the next row,
@@ -697,6 +787,10 @@ export function bindPanel(doc, list, root, controller) {
       controller.remove(list, id);
     } else if (action === "edit") startEdit(id);
     else if (action === "deadline") startDeadline(id);
+    else if (action === "quantity") {
+      moved = true;
+      startQuantity(id);
+    }
     else if (action === "toggle") {
       if (e.detail > 1) return; // second click of a double-click
       // From the clicked button itself: the rows may have been redrawn since the user saw it.
@@ -708,6 +802,7 @@ export function bindPanel(doc, list, root, controller) {
   });
   // A click in Reserved, also on its header, moves the page. So the second click of a double-click hits
   // something else: another name, the header, or even Clear or a delete button of the list. It does nothing.
+  // The same for a click that opens or closes the quantity editor, which changes what is under the mouse.
   let moved = false;
   for (const type of els.reserved ? ["mousedown", "click", "dblclick"] : []) {
     doc.addEventListener(type, (/** @type {any} */ e) => {
@@ -752,9 +847,10 @@ export function bindPanel(doc, list, root, controller) {
     clearTimeout(releaseTimer);
     releaseTimer = setTimeout(release, 0);
   });
-  // A held Enter that saved or cancelled lands on the calendar button: it must not open the editor again.
+  // A held Enter that saved or cancelled lands on the calendar or ± button: it must not open the editor again.
   els.items.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
-    if (e.key === "Enter" && e.repeat && /** @type {Element} */ (e.target).closest('[data-action="deadline"]')) e.preventDefault();
+    const action = /** @type {Element} */ (e.target).closest("[data-action]")?.getAttribute("data-action") ?? "";
+    if (e.key === "Enter" && e.repeat && OPENERS.includes(action)) e.preventDefault();
   });
   els.items.addEventListener("dblclick", (/** @type {MouseEvent} */ e) => {
     const target = /** @type {Element} */ (e.target);

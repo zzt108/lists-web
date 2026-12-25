@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   normalizeName, isDuplicate, applyOp, replay,
   leftCount, heroText, totalLine, displayItems, serialize, parse, isDate, dueText,
-  reservedNames, visibleReserved,
+  reservedNames, visibleReserved, quantityOf, shownName,
 } from "../src/ops.js";
 
 const ctx = { now: () => "2026-12-21T08:00:00Z" };
@@ -290,6 +290,78 @@ test("isDate: shape and round trip", () => {
 test("dueText: a real date shows, anything else does not", () => {
   assert.equal(dueText("2026-12-30"), "Due 2026-12-30");
   for (const stored of [null, undefined, "next friday", "2026-02-30"]) assert.equal(dueText(stored), null);
+});
+
+// ---- quantity
+const milk = (quantity, done = false) => shop(item("m", "milk", done, quantity === undefined ? {} : { quantity }));
+const setCount = (file, quantity, id = "m") => applyOp(file, { type: "quantity", id, quantity }, ctx).file;
+
+test("quantity: set, highest and one piece; only that field changes, a new one goes to the end", () => {
+  const before = milk();
+  for (const n of [3, 99]) {
+    const set = setCount(before, n);
+    assert.deepEqual(set.items[0], { ...before.items[0], quantity: n });
+    assert.equal(Object.keys(set.items[0]).at(-1), "quantity");
+  }
+  assert.deepEqual(setCount(milk(3), 1), before, "one piece has no field");
+  assert.equal(setCount(milk(3), 5).items[0].quantity, 5);
+  assert.equal("quantity" in before.items[0], false, "input not mutated");
+});
+
+test("quantity: same count, out of range, gone item, to-do: nothing changes", () => {
+  for (const [file, n] of [[milk(3), 3], [milk(), 1], [milk(), 100], [milk(3), 0], [milk(3), -1], [milk(3), 2.5],
+    [milk(3), "5"], [milk(3), null], [milk(3), undefined]]) {
+    assert.equal(setCount(file, n), file, String(n));
+  }
+  const f = milk();
+  assert.equal(setCount(f, 3, "gone"), f);
+  const t = todo(item("m", "tax return"));
+  assert.equal(setCount(t, 3), t);
+});
+
+test("quantity: a bought item can still get one", () => {
+  assert.equal(setCount(milk(undefined, true), 3).items[0].quantity, 3);
+});
+
+test("shownName: the quantity stands in front; one piece or an unreadable value shows only the name", () => {
+  const shown = (quantity) => shownName("shopping", milk(quantity).items[0]);
+  for (const [stored, text] of [[3, "3× milk"], [2, "2× milk"], [99, "99× milk"]]) assert.equal(shown(stored), text);
+  for (const stored of [undefined, null, 1, 0, -3, 100, 2.5, "3", {}, [3], true]) {
+    assert.equal(shown(stored), "milk", JSON.stringify(stored));
+    assert.equal(quantityOf(milk(stored).items[0]), 1, JSON.stringify(stored));
+  }
+  assert.equal(shownName("todo", item("t", "tax return", false, { quantity: 3 })), "tax return");
+});
+
+test("quantityOf: 3.0 in the file reads as 3", () => {
+  assert.equal(quantityOf(parse('{"items":[{"id":"m","quantity":3.0}]}').items[0]), 3);
+});
+
+test("shownName: an item without a readable name shows no count and no \"undefined\"", () => {
+  for (const [name, text] of [[undefined, ""], [null, ""], ["", ""], ["  ", "  "]]) {
+    assert.equal(shownName("shopping", item("m", name, false, { quantity: 3 })), text);
+  }
+});
+
+test("quantity: ticking and unticking keep it, a rename too", () => {
+  const toggled = replay(milk(3), [{ type: "toggle", id: "m", done: true }, { type: "toggle", id: "m", done: false }], ctx).file;
+  assert.deepEqual(toggled, milk(3));
+  assert.equal(applyOp(milk(3), { type: "rename", id: "m", name: "oat milk" }, ctx).file.items[0].quantity, 3);
+});
+
+test("quantity: Put away keeps only the name, and put back has none", () => {
+  const away = applyOp(milk(3, true), { type: "clear" }, ctx).file;
+  assert.deepEqual([away.items, away.reserved], [[], ["milk"]]);
+  const back = applyOp(away, { type: "add", id: "n", name: "milk" }, ctx).file;
+  assert.equal("quantity" in back.items[0], false);
+});
+
+test("quantity: an add of a bought item removes it, an add of an open one is refused and keeps it", () => {
+  assert.deepEqual(applyOp(milk(3, true), { type: "add", id: "n", name: "Milk" }, ctx).file, milk());
+  const open = milk(3);
+  assert.deepEqual(applyOp(open, { type: "add", id: "n", name: "milk" }, ctx), { file: open, refused: "Already on the list" });
+  const t = todo(item("t", "tax return", true, { quantity: 3 }));
+  assert.equal(applyOp(t, { type: "add", id: "n", name: "tax return" }, ctx).file.items[0].quantity, 3, "ignored on a to-do");
 });
 
 // ---- reserved

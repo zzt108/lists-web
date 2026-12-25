@@ -182,7 +182,7 @@ button:disabled { cursor: not-allowed; }
 }
 
 /* The receipt is pale in dark mode too, so the date input and its calendar are light */
-.deadline-edit {
+.deadline-edit, .quantity-edit {
   flex: 1; min-width: 0;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   padding: 6px 8px 6px 16px;
@@ -199,7 +199,15 @@ button:disabled { cursor: not-allowed; }
   background: transparent; color: var(--on-paper);
   font-size: var(--fs-small); font-weight: 500;
 }
-.edit-btn:disabled { border-color: var(--soft-paper); color: var(--soft-paper); opacity: 0.6; }
+.step-btn {
+  flex: none; width: 36px; height: 36px; padding: 0;
+  border: 1px solid var(--on-paper); border-radius: 50%;
+  background: transparent; color: var(--on-paper);
+  font-size: var(--fs-title); line-height: 1;
+}
+.step-btn[aria-disabled="true"] { cursor: not-allowed; }
+.count { min-width: 2ch; text-align: center; font-size: var(--fs-row); font-weight: 600; }
+.edit-btn:disabled, .step-btn[aria-disabled="true"] { border-color: var(--soft-paper); color: var(--soft-paper); opacity: 0.6; }
 
 .empty { padding: 24px 16px; text-align: center; }
 .empty-title { font-size: var(--fs-title); font-weight: 700; }

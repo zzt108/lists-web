@@ -89,7 +89,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
   /**
    * Build an op from UI input and append it to the persisted queue.
    * @param {string} list
-   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null}} input
+   * @param {{type: string, id?: string, name?: string, done?: boolean, deadline?: string|null, quantity?: number}} input
    * @returns {Op}
    */
   function enqueue(list, input) {
@@ -144,6 +144,7 @@ export function createStore({ client, storage, now, newId, lock = (_name, fn) =>
         case "deadline":
           parts.push(op.deadline === null ? `Remove deadline of ${name}` : `Set deadline of ${name} to ${op.deadline}`);
           break;
+        case "quantity": parts.push(`Set quantity of ${name} to ${op.quantity}`); break;
       }
     }
     return { file: cur, refused, message: combine(parts, list) };

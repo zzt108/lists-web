@@ -9,6 +9,9 @@ no dependencies.
 A ticked item goes to the end of its list. **Put away** on the shopping list moves the bought names to **Reserved** (`reserved` in `shopping.json`, at most 99):
 a click there puts a name back on the list, and its × button deletes it for good.
 
+The **±** button of an open shopping item sets how many pieces to buy, 1 to 99: the row then shows "3× milk" (`quantity` in `shopping.json`; one piece has no field).
+A bought item that is added again starts without the count.
+
 ## Run the tests
 
 ```powershell
